@@ -265,6 +265,9 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("failed to build Bluebatt")
         .run(|_, event| {
+            if let RunEvent::Exit = event {
+                eprintln!("bluebatt: exiting normally");
+            }
             // No windows exist, so keep running unless Quit asked for an exit code.
             if let RunEvent::ExitRequested { api, code, .. } = event {
                 if code.is_none() {
