@@ -1,0 +1,36 @@
+# Bluebatt
+
+Windows system-tray app (Rust + Tauri v2) that shows the battery level of paired Bluetooth devices.
+
+## Workflow constraints
+- Code is written on Linux, but the app only runs on Windows. Bluetooth APIs cannot be tested on Linux.
+- Windows builds happen in GitHub Actions (`.github/workflows/build.yml`, runner `windows-latest`), producing an NSIS installer as an artifact. Do not try to build the installer locally.
+- Validate Windows-only code on Linux with `cargo check --target x86_64-pc-windows-msvc` (run from `src-tauri/`; needs `rustup target add x86_64-pc-windows-msvc`). This type-checks but does not run anything.
+- Windows-only code lives behind `#[cfg(windows)]`. A `#[cfg(not(windows))]` stub returns fake demo devices so the rest of the app can be exercised off Windows.
+
+## Architecture
+- Tray-only: no windows (`"windows": []` in `src-tauri/tauri.conf.json`). The app must keep running with zero windows.
+- `src-tauri/src/main.rs`: tray icon, menu, polling thread (every 60 s, plus a "Refresh now" menu item), low-battery notifications (<= 20%).
+- `src-tauri/src/battery.rs`: reads devices into `Device { name, battery: Option<u8>, connected }`.
+- `src-tauri/src/icon.rs`: draws the 32x32 RGBA tray icon with the lowest battery % in it.
+- `src/index.html`: placeholder frontend, required by Tauri but unused.
+
+## How battery is read (Windows)
+- Enumerate paired devices with `DeviceInformation::FindAllAsyncAqsFilterAndAdditionalProperties` for both `BluetoothDevice` (classic) and `BluetoothLEDevice` selectors.
+- Request property `{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2` (a byte, 0-100) and `System.Devices.Aep.IsConnected`.
+- For BLE devices without that property, fall back to GATT Battery Service `0000180F` / characteristic `00002A19`.
+- Devices that report nothing show as "n/a". That is expected, not a bug.
+- Call `RoInitialize(RO_INIT_MULTITHREADED)` at the start of the worker thread.
+
+## Conventions
+- Rust 2021, `cargo fmt` and `cargo clippy` clean before committing.
+- Small commits, one concern each.
+- Do not add dependencies without a reason; this is a small tray app.
+- The user is Leo; keep explanations short and say plainly when something is untested.
+
+## Status
+First version written. `cargo check`/`clippy --target x86_64-pc-windows-msvc` and `cargo fmt` are clean; the icon pixel/colour test passes (run standalone).
+**Untested:** everything Windows-specific (device enumeration, battery property, GATT fallback, tray, notifications), the NSIS installer and the CI workflow. Host `cargo test` can't build on this machine (missing system libs, e.g. libdbus).
+Local check on Linux needs an `llvm-rc` on PATH (tauri-winres); a no-op stub is enough because `cargo check` never links.
+Known limits: GATT reads time out after 10 s (the stuck thread is leaked); dual-mode devices are deduped by name.
+Next: run the CI artifact on Windows and fix what real devices show.
