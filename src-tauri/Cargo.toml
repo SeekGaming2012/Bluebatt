@@ -1,0 +1,28 @@
+[package]
+name = "bluebatt"
+version = "0.1.0"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-notification = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows-collections = "0.2"
+windows = { version = "0.61", features = [
+  "Devices_Bluetooth",
+  "Devices_Bluetooth_GenericAttributeProfile",
+  "Devices_Enumeration",
+  "Foundation",
+  "Foundation_Collections",
+  "Storage_Streams",
+  "Win32_System_WinRT",
+] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
