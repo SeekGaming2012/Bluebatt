@@ -48,5 +48,8 @@ Installed from the NSIS installer: Settings > Apps > Installed apps > Bluebatt >
 ```
 That path is Tauri's default per-user install location and is untested. If it is missing, use Settings. Running via `npx tauri dev` installs nothing, so just quit from the tray menu.
 
+## Start on startup
+Tray menu > "Start with system" (checkbox, off by default). Windows: adds a Run registry entry for the current user. Linux: writes a `~/.config/autostart` entry. Untick to remove it. Enabling it from `npx tauri dev` registers the dev binary, so enable it from the installed app.
+
 ## Status
 First version written, type-checked for Windows from Linux only. Nothing has been run on Windows yet: device reading, tray, notifications and the installer are untested.

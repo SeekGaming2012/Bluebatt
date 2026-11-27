@@ -7,10 +7,11 @@ use battery::Device;
 use std::{collections::HashSet, sync::mpsc, thread, time::Duration};
 use tauri::{
     image::Image,
-    menu::{Menu, MenuItem, PredefinedMenuItem},
+    menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{TrayIcon, TrayIconBuilder},
     AppHandle, RunEvent,
 };
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_notification::NotificationExt;
 
 const POLL: Duration = Duration::from_secs(60);
@@ -54,6 +55,15 @@ fn update_tray(app: &AppHandle, tray: &TrayIcon, devices: &[Device]) -> tauri::R
         )?)?;
     }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
+    let on = app.autolaunch().is_enabled().unwrap_or(false);
+    menu.append(&CheckMenuItem::with_id(
+        app,
+        "autostart",
+        "Start with system",
+        true,
+        on,
+        None::<&str>,
+    )?)?;
     menu.append(&MenuItem::with_id(
         app,
         "refresh",
@@ -98,6 +108,10 @@ fn main() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            None,
+        ))
         .setup(move |app| {
             let tx = tx.clone();
             let tray = TrayIconBuilder::with_id("main")
@@ -110,6 +124,14 @@ fn main() {
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "refresh" => {
                         let _ = tx.send(());
+                    }
+                    "autostart" => {
+                        let al = app.autolaunch();
+                        let _ = if al.is_enabled().unwrap_or(false) {
+                            al.disable()
+                        } else {
+                            al.enable()
+                        };
                     }
                     "quit" => app.exit(0),
                     _ => {}

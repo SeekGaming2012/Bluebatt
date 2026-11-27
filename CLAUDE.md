@@ -13,6 +13,7 @@ Windows system-tray app (Rust + Tauri v2) that shows the battery level of paired
 - `src-tauri/src/main.rs`: tray icon, menu, polling thread (every 60 s, plus a "Refresh now" menu item), low-battery notifications (<= 20%).
 - `src-tauri/src/battery.rs`: reads devices into `Device { name, battery: Option<u8>, connected }`.
 - `src-tauri/src/icon.rs`: draws the 32x32 RGBA tray icon with the lowest battery % in it.
+- Autostart: tray checkbox "Start with system" via `tauri-plugin-autostart` (untested on both OSes).
 - `src/index.html`: placeholder frontend, required by Tauri but unused.
 
 ## How battery is read (Windows)
