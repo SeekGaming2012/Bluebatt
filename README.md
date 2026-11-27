@@ -23,17 +23,17 @@ npx tauri dev
 ```
 CI (`.github/workflows/build.yml`) builds the NSIS installer on every push and attaches it to releases on `v*` tags.
 
-## Setup (Linux, dev only)
-There is no Linux installer (the bundle target is NSIS). On Linux the app runs with three fake demo devices, which is useful for trying the tray, menu and icons. Debian/Ubuntu:
+## Setup (Linux, run from source)
+There is no Linux installer (the bundle target is NSIS). On Linux the app reads paired devices and their battery from BlueZ over D-Bus (`org.bluez.Device1` / `org.bluez.Battery1`). A device shows a percentage only while connected and only if BlueZ exposes `Battery1` for it. Debian/Ubuntu:
 ```
 sudo apt install build-essential pkg-config libwebkit2gtk-4.1-dev libssl-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 npm install
 npx tauri dev
 ```
-Untested: the package list follows the Tauri v2 docs plus `libdbus-1-dev` for notifications. Without `libdbus-1-dev` the build fails (that is what stopped host `cargo test` on the dev machine). The tray icon needs a desktop with tray support (GNOME needs the AppIndicator extension).
+The build needs `libdbus-1-dev` for notifications. The tray icon needs a desktop with tray support (GNOME needs the AppIndicator extension).
 
-## Uninstall (Linux, dev only)
+## Uninstall (Linux)
 Nothing is installed system-wide by the app. Quit from the tray menu, then:
 ```
 rm -rf node_modules src-tauri/target     # inside the repo; or delete the whole clone

@@ -6,7 +6,7 @@ Windows system-tray app (Rust + Tauri v2) that shows the battery level of paired
 - Code is written on Linux, but the app only runs on Windows. Bluetooth APIs cannot be tested on Linux.
 - Windows builds happen in GitHub Actions (`.github/workflows/build.yml`, runner `windows-latest`), producing an NSIS installer as an artifact. Do not try to build the installer locally.
 - Validate Windows-only code on Linux with `cargo check --target x86_64-pc-windows-msvc` (run from `src-tauri/`; needs `rustup target add x86_64-pc-windows-msvc`). This type-checks but does not run anything.
-- Windows-only code lives behind `#[cfg(windows)]`. A `#[cfg(not(windows))]` stub returns fake demo devices so the rest of the app can be exercised off Windows.
+- Windows-only code lives behind `#[cfg(windows)]`. A stub returns fake demo devices so the rest of the app can be exercised off Windows.
 
 ## Architecture
 - Tray-only: no windows (`"windows": []` in `src-tauri/tauri.conf.json`). The app must keep running with zero windows.
@@ -30,7 +30,7 @@ Windows system-tray app (Rust + Tauri v2) that shows the battery level of paired
 
 ## Status
 First version written. `cargo check`/`clippy --target x86_64-pc-windows-msvc` and `cargo fmt` are clean; the icon pixel/colour test passes (run standalone).
-**Untested:** everything Windows-specific (device enumeration, battery property, GATT fallback, tray, notifications), the NSIS installer and the CI workflow. Host `cargo test` can't build on this machine (missing system libs, e.g. libdbus).
+**Untested:** everything Windows-specific (device enumeration, battery property, GATT fallback, tray, notifications), the NSIS installer and the CI workflow. On Linux the BlueZ backend (zbus) lists real paired devices: checked once on this machine (found a disconnected MX Master 3S, so no battery value); a connected device with `Battery1` is untested. `cargo clippy`/`cargo test` pass on the Linux host. Non-Windows, non-Linux targets get the demo stub.
 Local check on Linux needs an `llvm-rc` on PATH (tauri-winres); a no-op stub is enough because `cargo check` never links.
 Known limits: GATT reads time out after 10 s (the stuck thread is leaked); dual-mode devices are deduped by name.
 Next: run the CI artifact on Windows and fix what real devices show.
