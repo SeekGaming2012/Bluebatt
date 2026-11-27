@@ -1,23 +1,35 @@
 //! Reads paired Bluetooth devices and their battery level.
 
+// Windows has no type source yet, so the variants are never built there.
+#[cfg_attr(windows, allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    Keyboard,
+    Mouse,
+    Headset,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Device {
     pub name: String,
     pub battery: Option<u8>,
     pub connected: bool,
+    /// None when the type is unknown (always the case on Windows for now).
+    pub kind: Option<Kind>,
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
 pub fn read_devices() -> Vec<Device> {
-    let d = |name: &str, battery, connected| Device {
+    let d = |name: &str, battery, connected, kind| Device {
         name: name.into(),
         battery,
         connected,
+        kind: Some(kind),
     };
     vec![
-        d("Demo Headphones", Some(82), true),
-        d("Demo Mouse", Some(18), true),
-        d("Demo Keyboard", None, false),
+        d("Demo Headphones", Some(82), true, Kind::Headset),
+        d("Demo Mouse", Some(18), true, Kind::Mouse),
+        d("Demo Keyboard", None, false, Kind::Keyboard),
     ]
 }
 
@@ -33,7 +45,7 @@ pub use linux::read_devices;
 /// BlueZ over the system D-Bus: paired `org.bluez.Device1` objects, battery from `org.bluez.Battery1`.
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::Device;
+    use super::{Device, Kind};
     use zbus::{blocking::fdo::ObjectManagerProxy, blocking::Connection, zvariant::OwnedValue};
 
     /// Returns an empty list when BlueZ or the system bus is unavailable.
@@ -76,10 +88,20 @@ mod linux {
                 .get("org.bluez.Battery1")
                 .and_then(|p| get(p, "Percentage"))
                 .and_then(|v| u8::try_from(v).ok());
+            // BlueZ's freedesktop icon name, e.g. "input-keyboard", "audio-headset".
+            let kind = get(dev, "Icon")
+                .and_then(|v| String::try_from(v).ok())
+                .and_then(|i| match i.as_str() {
+                    "input-keyboard" => Some(Kind::Keyboard),
+                    "input-mouse" => Some(Kind::Mouse),
+                    i if i.starts_with("audio-") => Some(Kind::Headset),
+                    _ => None,
+                });
             out.push(Device {
                 name,
                 battery,
                 connected,
+                kind,
             });
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -155,6 +177,7 @@ mod win {
                     name,
                     battery,
                     connected,
+                    kind: None,
                 }
             })
             .collect()

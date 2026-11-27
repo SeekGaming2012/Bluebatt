@@ -3,7 +3,7 @@
 mod battery;
 mod icon;
 
-use battery::Device;
+use battery::{Device, Kind};
 use std::{
     collections::HashSet,
     sync::{mpsc, Mutex},
@@ -101,6 +101,7 @@ fn show(
     tx: &mpsc::Sender<()>,
     id: &str,
     pct: Option<u8>,
+    kind: Option<Kind>,
     tip: &str,
     menu: &Menu<tauri::Wry>,
 ) -> tauri::Result<()> {
@@ -109,7 +110,7 @@ fn show(
         None => build_tray(app, id, tx)?,
     };
     tray.set_icon(Some(Image::new_owned(
-        icon::render(pct),
+        icon::render(pct, kind),
         icon::SIZE as u32,
         icon::SIZE as u32,
     )))?;
@@ -179,6 +180,7 @@ fn update_tray_main(
             tx,
             MAIN,
             None,
+            None,
             "Bluebatt: no devices with battery info",
             &menu,
         )?;
@@ -186,7 +188,7 @@ fn update_tray_main(
     }
     for d in &devices {
         let id = dev_id(d);
-        show(app, tx, &id, d.battery, &label(d), &menu)?;
+        show(app, tx, &id, d.battery, d.kind, &label(d), &menu)?;
         keep.push(id);
     }
     // Drop icons that were shown last time but not now.
