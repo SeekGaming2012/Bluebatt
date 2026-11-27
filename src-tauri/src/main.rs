@@ -156,7 +156,10 @@ fn update_tray_main(
         .unwrap_or_default()
     {
         if !keep.contains(&id) {
-            app.remove_tray_by_id(&id);
+            if let Some(t) = app.remove_tray_by_id(&id) {
+                // Dropping alone leaves the indicator registered on Linux.
+                let _ = t.set_visible(false);
+            }
         }
     }
     Ok(())
