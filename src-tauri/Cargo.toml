@@ -10,6 +10,9 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-notification = "2"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = "5"
+
 [target.'cfg(windows)'.dependencies]
 windows-collections = "0.2"
 windows = { version = "0.61", features = [

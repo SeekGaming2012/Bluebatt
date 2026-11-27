@@ -7,7 +7,7 @@ pub struct Device {
     pub connected: bool,
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn read_devices() -> Vec<Device> {
     let d = |name: &str, battery, connected| Device {
         name: name.into(),
@@ -26,6 +26,66 @@ pub use win::{init_thread, read_devices};
 
 #[cfg(not(windows))]
 pub fn init_thread() {}
+
+#[cfg(target_os = "linux")]
+pub use linux::read_devices;
+
+/// BlueZ over the system D-Bus: paired `org.bluez.Device1` objects, battery from `org.bluez.Battery1`.
+#[cfg(target_os = "linux")]
+mod linux {
+    use super::Device;
+    use zbus::{blocking::fdo::ObjectManagerProxy, blocking::Connection, zvariant::OwnedValue};
+
+    /// Returns an empty list when BlueZ or the system bus is unavailable.
+    pub fn read_devices() -> Vec<Device> {
+        try_read().unwrap_or_default()
+    }
+
+    fn try_read() -> zbus::Result<Vec<Device>> {
+        let conn = Connection::system()?;
+        let objects = ObjectManagerProxy::builder(&conn)
+            .destination("org.bluez")?
+            .path("/")?
+            .build()?
+            .get_managed_objects()?;
+        let mut out = Vec::new();
+        for ifaces in objects.values() {
+            let Some(dev) = ifaces.get("org.bluez.Device1") else {
+                continue;
+            };
+            let get = |props: &std::collections::HashMap<String, OwnedValue>, k: &str| {
+                props.get(k).cloned()
+            };
+            if !get(dev, "Paired")
+                .and_then(|v| bool::try_from(v).ok())
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            let name = get(dev, "Alias")
+                .or_else(|| get(dev, "Name"))
+                .and_then(|v| String::try_from(v).ok())
+                .unwrap_or_default();
+            if name.is_empty() {
+                continue;
+            }
+            let connected = get(dev, "Connected")
+                .and_then(|v| bool::try_from(v).ok())
+                .unwrap_or(false);
+            let battery = ifaces
+                .get("org.bluez.Battery1")
+                .and_then(|p| get(p, "Percentage"))
+                .and_then(|v| u8::try_from(v).ok());
+            out.push(Device {
+                name,
+                battery,
+                connected,
+            });
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
+    }
+}
 
 #[cfg(windows)]
 mod win {

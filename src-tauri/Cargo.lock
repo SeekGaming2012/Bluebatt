@@ -319,6 +319,7 @@ dependencies = [
  "tauri-plugin-notification",
  "windows 0.61.3",
  "windows-collections 0.2.0",
+ "zbus 5.19.0",
 ]
 
 [[package]]
