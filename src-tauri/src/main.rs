@@ -25,6 +25,8 @@ fn label(d: &Device) -> String {
 
 fn update_tray(app: &AppHandle, tray: &TrayIcon, devices: &[Device]) -> tauri::Result<()> {
     let lowest = devices.iter().filter_map(|d| d.battery).min();
+    // Devices without a battery value (disconnected, "n/a") are not worth a line.
+    let devices: Vec<&Device> = devices.iter().filter(|d| d.battery.is_some()).collect();
     tray.set_icon(Some(Image::new_owned(
         icon::render(lowest),
         icon::SIZE as u32,
@@ -32,24 +34,28 @@ fn update_tray(app: &AppHandle, tray: &TrayIcon, devices: &[Device]) -> tauri::R
     )))?;
 
     let tooltip = if devices.is_empty() {
-        "Bluebatt: no paired devices".to_string()
+        "Bluebatt: no devices with battery info".to_string()
     } else {
         {
             // Windows cuts tray tooltips at 127 UTF-16 units.
-            let t = devices.iter().map(label).collect::<Vec<_>>().join("\n");
+            let t = devices
+                .iter()
+                .map(|d| label(d))
+                .collect::<Vec<_>>()
+                .join("\n");
             t.chars().take(120).collect()
         }
     };
     tray.set_tooltip(Some(tooltip))?;
 
     let menu = Menu::new(app)?;
-    for d in devices {
+    for d in &devices {
         menu.append(&MenuItem::new(app, label(d), false, None::<&str>)?)?;
     }
     if devices.is_empty() {
         menu.append(&MenuItem::new(
             app,
-            "No paired devices",
+            "No devices with battery info",
             false,
             None::<&str>,
         )?)?;
