@@ -29,6 +29,38 @@ fn label(d: &Device) -> String {
     format!("{}: {level}{state}", d.name)
 }
 
+/// auto-launch writes `Exec=<path>` unquoted, which is invalid for paths with spaces or `'`.
+/// Quote it per the Desktop Entry spec (escape `\`, `"`, `$` and backticks inside double quotes).
+#[cfg(target_os = "linux")]
+fn quote_exec(desktop: &str) -> String {
+    desktop
+        .lines()
+        .map(|l| match l.strip_prefix("Exec=") {
+            Some(cmd) if !cmd.starts_with('"') => {
+                let esc = cmd.trim_end().replace('\\', "\\\\").replace('"', "\\\"");
+                let esc = esc.replace('$', "\\$").replace('`', "\\`");
+                format!("Exec=\"{esc}\"")
+            }
+            _ => l.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n"
+}
+
+#[cfg(target_os = "linux")]
+fn fix_autostart_file(app: &AppHandle) {
+    let dir = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".config")));
+    let name = app.package_info().name.clone();
+    if let Some(path) = dir.map(|d| d.join("autostart").join(format!("{name}.desktop"))) {
+        if let Ok(data) = std::fs::read_to_string(&path) {
+            let _ = std::fs::write(&path, quote_exec(&data));
+        }
+    }
+}
+
 const MAIN: &str = "main";
 
 fn dev_id(d: &Device) -> String {
@@ -55,6 +87,8 @@ fn build_tray(app: &AppHandle, id: &str, tx: &mpsc::Sender<()>) -> tauri::Result
                 } else {
                     al.enable()
                 };
+                #[cfg(target_os = "linux")]
+                fix_autostart_file(app);
             }
             "quit" => app.exit(0),
             _ => {}
@@ -236,4 +270,18 @@ fn main() {
                 }
             }
         });
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::quote_exec;
+
+    #[test]
+    fn quotes_exec_with_apostrophe_and_spaces() {
+        let input = "[Desktop Entry]\nName=Bluebatt\nExec=/home/leo/Leo's projects/bluebatt \n";
+        let want = "[Desktop Entry]\nName=Bluebatt\nExec=\"/home/leo/Leo's projects/bluebatt\"\n";
+        assert_eq!(quote_exec(input), want);
+        // Already quoted: left alone.
+        assert_eq!(quote_exec(want), want);
+    }
 }
