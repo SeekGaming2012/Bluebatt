@@ -19,7 +19,8 @@ use tauri::{
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_notification::NotificationExt;
 
-const POLL: Duration = Duration::from_secs(60);
+// Linux polls BlueZ over D-Bus (cheap), so it catches new connections quickly.
+const POLL: Duration = Duration::from_secs(if cfg!(target_os = "linux") { 10 } else { 60 });
 const LOW: u8 = 20;
 
 fn label(d: &Device) -> String {
@@ -31,7 +32,13 @@ fn label(d: &Device) -> String {
 const MAIN: &str = "main";
 
 fn dev_id(d: &Device) -> String {
-    format!("dev:{}", d.name)
+    // The id becomes the tray icon file name on Linux; spaces and ":" break some panels.
+    let safe: String = d
+        .name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    format!("dev_{safe}")
 }
 
 fn build_tray(app: &AppHandle, id: &str, tx: &mpsc::Sender<()>) -> tauri::Result<TrayIcon> {
