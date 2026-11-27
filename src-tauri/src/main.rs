@@ -4,7 +4,12 @@ mod battery;
 mod icon;
 
 use battery::Device;
-use std::{collections::HashSet, sync::mpsc, thread, time::Duration};
+use std::{
+    collections::HashSet,
+    sync::{mpsc, Mutex},
+    thread,
+    time::Duration,
+};
 use tauri::{
     image::Image,
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
@@ -23,30 +28,71 @@ fn label(d: &Device) -> String {
     format!("{}: {level}{state}", d.name)
 }
 
-fn update_tray(app: &AppHandle, tray: &TrayIcon, devices: &[Device]) -> tauri::Result<()> {
-    let lowest = devices.iter().filter_map(|d| d.battery).min();
-    // Devices without a battery value (disconnected, "n/a") are not worth a line.
-    let devices: Vec<&Device> = devices.iter().filter(|d| d.battery.is_some()).collect();
+const MAIN: &str = "main";
+
+fn dev_id(d: &Device) -> String {
+    format!("dev:{}", d.name)
+}
+
+fn build_tray(app: &AppHandle, id: &str, tx: &mpsc::Sender<()>) -> tauri::Result<TrayIcon> {
+    let tx = tx.clone();
+    TrayIconBuilder::with_id(id)
+        .on_menu_event(move |app, event| match event.id.as_ref() {
+            "refresh" => {
+                let _ = tx.send(());
+            }
+            "autostart" => {
+                let al = app.autolaunch();
+                let _ = if al.is_enabled().unwrap_or(false) {
+                    al.disable()
+                } else {
+                    al.enable()
+                };
+            }
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .build(app)
+}
+
+fn show(
+    app: &AppHandle,
+    tx: &mpsc::Sender<()>,
+    id: &str,
+    pct: Option<u8>,
+    tip: &str,
+    menu: &Menu<tauri::Wry>,
+) -> tauri::Result<()> {
+    let tray = match app.tray_by_id(id) {
+        Some(t) => t,
+        None => build_tray(app, id, tx)?,
+    };
     tray.set_icon(Some(Image::new_owned(
-        icon::render(lowest),
+        icon::render(pct),
         icon::SIZE as u32,
         icon::SIZE as u32,
     )))?;
+    // Windows cuts tray tooltips at 127 UTF-16 units.
+    tray.set_tooltip(Some(tip.chars().take(120).collect::<String>()))?;
+    tray.set_menu(Some(menu.clone()))
+}
 
-    let tooltip = if devices.is_empty() {
-        "Bluebatt: no devices with battery info".to_string()
-    } else {
-        {
-            // Windows cuts tray tooltips at 127 UTF-16 units.
-            let t = devices
-                .iter()
-                .map(|d| label(d))
-                .collect::<Vec<_>>()
-                .join("\n");
-            t.chars().take(120).collect()
-        }
-    };
-    tray.set_tooltip(Some(tooltip))?;
+/// One tray icon per device with a battery value; a grey "?" icon when there is none.
+fn update_tray(app: &AppHandle, tx: &mpsc::Sender<()>, devices: Vec<Device>) {
+    let (app2, tx) = (app.clone(), tx.clone());
+    // Tray and menu objects must be created on the main thread.
+    let _ = app.run_on_main_thread(move || {
+        let _ = update_tray_main(&app2, &tx, &devices);
+    });
+}
+
+fn update_tray_main(
+    app: &AppHandle,
+    tx: &mpsc::Sender<()>,
+    devices: &[Device],
+) -> tauri::Result<()> {
+    // Devices without a battery value (disconnected, "n/a") are not worth an icon or line.
+    let devices: Vec<&Device> = devices.iter().filter(|d| d.battery.is_some()).collect();
 
     let menu = Menu::new(app)?;
     for d in &devices {
@@ -84,8 +130,39 @@ fn update_tray(app: &AppHandle, tray: &TrayIcon, devices: &[Device]) -> tauri::R
         true,
         None::<&str>,
     )?)?;
-    tray.set_menu(Some(menu))
+
+    let mut keep: Vec<String> = Vec::new();
+    if devices.is_empty() {
+        show(
+            app,
+            tx,
+            MAIN,
+            None,
+            "Bluebatt: no devices with battery info",
+            &menu,
+        )?;
+        keep.push(MAIN.to_string());
+    }
+    for d in &devices {
+        let id = dev_id(d);
+        show(app, tx, &id, d.battery, &label(d), &menu)?;
+        keep.push(id);
+    }
+    // Drop icons that were shown last time but not now.
+    for id in SHOWN
+        .lock()
+        .unwrap()
+        .replace(keep.clone())
+        .unwrap_or_default()
+    {
+        if !keep.contains(&id) {
+            app.remove_tray_by_id(&id);
+        }
+    }
+    Ok(())
 }
+
+static SHOWN: Mutex<Option<Vec<String>>> = Mutex::new(None);
 
 /// Notifies once when a device drops to LOW or below; re-arms when it recovers.
 fn notify_low(app: &AppHandle, devices: &[Device], notified: &mut HashSet<String>) {
@@ -120,39 +197,15 @@ fn main() {
         ))
         .setup(move |app| {
             let tx = tx.clone();
-            let tray = TrayIconBuilder::with_id("main")
-                .icon(Image::new_owned(
-                    icon::render(None),
-                    icon::SIZE as u32,
-                    icon::SIZE as u32,
-                ))
-                .tooltip("Bluebatt")
-                .on_menu_event(move |app, event| match event.id.as_ref() {
-                    "refresh" => {
-                        let _ = tx.send(());
-                    }
-                    "autostart" => {
-                        let al = app.autolaunch();
-                        let _ = if al.is_enabled().unwrap_or(false) {
-                            al.disable()
-                        } else {
-                            al.enable()
-                        };
-                    }
-                    "quit" => app.exit(0),
-                    _ => {}
-                })
-                .build(app)?;
-
             let handle = app.handle().clone();
             // Give Quit/Refresh a menu before the first (possibly slow) poll finishes.
-            update_tray(&handle, &tray, &[])?;
+            update_tray(&handle, &tx, vec![]);
             thread::spawn(move || {
                 battery::init_thread();
                 let mut notified = HashSet::new();
                 loop {
                     let devices = battery::read_devices();
-                    let _ = update_tray(&handle, &tray, &devices);
+                    update_tray(&handle, &tx, devices.clone());
                     notify_low(&handle, &devices, &mut notified);
                     // Wakes early on "Refresh now"; a closed channel just means we sleep the full interval.
                     if let Err(mpsc::RecvTimeoutError::Disconnected) = rx.recv_timeout(POLL) {
