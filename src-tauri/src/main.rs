@@ -110,6 +110,8 @@ fn show(
         Some(t) => t,
         None => build_tray(app, id, tx)?,
     };
+    // It may have been hidden when the device went away.
+    tray.set_visible(true)?;
     tray.set_icon(Some(Image::new_owned(
         icon::render(pct, kind),
         icon::SIZE as u32,
@@ -120,7 +122,7 @@ fn show(
     tray.set_menu(Some(menu.clone()))
 }
 
-/// One tray icon per device with a battery value; a grey "?" icon when there is none.
+/// One tray icon per device with a battery value; an empty battery icon when there is none.
 fn update_tray(app: &AppHandle, tx: &mpsc::Sender<()>, devices: Vec<Device>) {
     let (app2, tx) = (app.clone(), tx.clone());
     // Tray and menu objects must be created on the main thread.
@@ -188,11 +190,21 @@ fn update_tray_main(
         keep.push(MAIN.to_string());
     }
     for d in &devices {
-        let id = dev_id(d);
+        // Two devices with the same name (e.g. identical controllers) each get their own icon.
+        let base = dev_id(d);
+        let mut id = base.clone();
+        for n in 2.. {
+            if !keep.contains(&id) {
+                break;
+            }
+            id = format!("{base}_{n}");
+        }
         show(app, tx, &id, d.battery, d.kind, &label(d), &menu)?;
         keep.push(id);
     }
-    // Drop icons that were shown last time but not now.
+    // Hide icons that were shown last time but not now. Hidden, not removed: Windows remembers
+    // "always show" per icon number, and a re-created icon would get a new number and be hidden
+    // behind the ^ arrow again when the device comes back.
     for id in SHOWN
         .lock()
         .unwrap()
@@ -200,8 +212,7 @@ fn update_tray_main(
         .unwrap_or_default()
     {
         if !keep.contains(&id) {
-            if let Some(t) = app.remove_tray_by_id(&id) {
-                // Dropping alone leaves the indicator registered on Linux.
+            if let Some(t) = app.tray_by_id(&id) {
                 let _ = t.set_visible(false);
             }
         }
