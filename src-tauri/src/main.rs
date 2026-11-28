@@ -20,8 +20,9 @@ use tauri::{
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_notification::NotificationExt;
 
-// Linux polls BlueZ over D-Bus (cheap), so it catches new connections quickly.
-const POLL: Duration = Duration::from_secs(if cfg!(target_os = "linux") { 10 } else { 60 });
+// A read takes ~30 ms on Windows (one D-Bus call on Linux), and the tray is redrawn only on
+// changes, so poll often enough that a disconnected device disappears within 10 s.
+const POLL: Duration = Duration::from_secs(10);
 
 fn label(d: &Device, battery: u8) -> String {
     let state = if d.connected { "" } else { " (disconnected)" };
