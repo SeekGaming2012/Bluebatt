@@ -4,6 +4,7 @@ mod battery;
 mod icon;
 
 use battery::{Device, Kind};
+use icon::LOW;
 use std::{
     collections::HashSet,
     sync::{mpsc, Mutex},
@@ -21,13 +22,10 @@ use tauri_plugin_notification::NotificationExt;
 
 // Linux polls BlueZ over D-Bus (cheap), so it catches new connections quickly.
 const POLL: Duration = Duration::from_secs(if cfg!(target_os = "linux") { 10 } else { 60 });
-/// Matches the red battery colour in icon.rs.
-const LOW: u8 = 15;
 
-fn label(d: &Device) -> String {
-    let level = d.battery.map_or("n/a".to_string(), |b| format!("{b}%"));
+fn label(d: &Device, battery: u8) -> String {
     let state = if d.connected { "" } else { " (disconnected)" };
-    format!("{}: {level}{state}", d.name)
+    format!("{}: {battery}%{state}", d.name)
 }
 
 /// auto-launch writes `Exec=<path>` unquoted, which is invalid for paths with spaces or `'`.
@@ -64,14 +62,28 @@ fn fix_autostart_file(app: &AppHandle) {
 
 const MAIN: &str = "main";
 
-fn dev_id(d: &Device) -> String {
-    // The id becomes the tray icon file name on Linux; spaces and ":" break some panels.
-    let safe: String = d
-        .name
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect();
-    format!("dev_{safe}")
+/// Gives every device a unique id, used for its tray icon and its low-battery alert.
+/// Two devices with the same name (e.g. identical controllers) get `dev_X` and `dev_X_2`.
+fn with_ids(devices: Vec<Device>) -> Vec<(String, Device)> {
+    let mut out: Vec<(String, Device)> = Vec::new();
+    for d in devices {
+        // The id becomes the tray icon file name on Linux; spaces and ":" break some panels.
+        let safe: String = d
+            .name
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        let base = format!("dev_{safe}");
+        let mut id = base.clone();
+        for n in 2.. {
+            if !out.iter().any(|(i, _)| *i == id) {
+                break;
+            }
+            id = format!("{base}_{n}");
+        }
+        out.push((id, d));
+    }
+    out
 }
 
 fn build_tray(app: &AppHandle, id: &str, tx: &mpsc::Sender<()>) -> tauri::Result<TrayIcon> {
@@ -123,7 +135,7 @@ fn show(
 }
 
 /// One tray icon per device with a battery value; an empty battery icon when there is none.
-fn update_tray(app: &AppHandle, tx: &mpsc::Sender<()>, devices: Vec<Device>) {
+fn update_tray(app: &AppHandle, tx: &mpsc::Sender<()>, devices: Vec<(String, Device)>) {
     let (app2, tx) = (app.clone(), tx.clone());
     // Tray and menu objects must be created on the main thread.
     let _ = app.run_on_main_thread(move || {
@@ -134,14 +146,17 @@ fn update_tray(app: &AppHandle, tx: &mpsc::Sender<()>, devices: Vec<Device>) {
 fn update_tray_main(
     app: &AppHandle,
     tx: &mpsc::Sender<()>,
-    devices: &[Device],
+    devices: &[(String, Device)],
 ) -> tauri::Result<()> {
-    // Devices without a battery value (disconnected, "n/a") are not worth an icon or line.
-    let devices: Vec<&Device> = devices.iter().filter(|d| d.battery.is_some()).collect();
+    // Devices without a battery value (disconnected, or reporting nothing) get no icon or line.
+    let devices: Vec<(&String, &Device, u8)> = devices
+        .iter()
+        .filter_map(|(id, d)| Some((id, d, d.battery?)))
+        .collect();
 
     let menu = Menu::new(app)?;
-    for d in &devices {
-        menu.append(&MenuItem::new(app, label(d), false, None::<&str>)?)?;
+    for (_, d, b) in &devices {
+        menu.append(&MenuItem::new(app, label(d, *b), false, None::<&str>)?)?;
     }
     if devices.is_empty() {
         menu.append(&MenuItem::new(
@@ -189,18 +204,9 @@ fn update_tray_main(
         )?;
         keep.push(MAIN.to_string());
     }
-    for d in &devices {
-        // Two devices with the same name (e.g. identical controllers) each get their own icon.
-        let base = dev_id(d);
-        let mut id = base.clone();
-        for n in 2.. {
-            if !keep.contains(&id) {
-                break;
-            }
-            id = format!("{base}_{n}");
-        }
-        show(app, tx, &id, d.battery, d.kind, &label(d), &menu)?;
-        keep.push(id);
+    for (id, d, b) in &devices {
+        show(app, tx, id, Some(*b), d.kind, &label(d, *b), &menu)?;
+        keep.push(id.to_string());
     }
     // Hide icons that were shown last time but not now. Hidden, not removed: Windows remembers
     // "always show" per icon number, and a re-created icon would get a new number and be hidden
@@ -223,11 +229,11 @@ fn update_tray_main(
 static SHOWN: Mutex<Option<Vec<String>>> = Mutex::new(None);
 
 /// Notifies once when a device drops below LOW; re-arms when it recovers.
-fn notify_low(app: &AppHandle, devices: &[Device], notified: &mut HashSet<String>) {
-    for d in devices {
+fn notify_low(app: &AppHandle, devices: &[(String, Device)], notified: &mut HashSet<String>) {
+    for (id, d) in devices {
         match d.battery {
             Some(b) if b < LOW => {
-                if notified.insert(d.name.clone()) {
+                if notified.insert(id.clone()) {
                     let _ = app
                         .notification()
                         .builder()
@@ -237,7 +243,7 @@ fn notify_low(app: &AppHandle, devices: &[Device], notified: &mut HashSet<String
                 }
             }
             Some(_) => {
-                notified.remove(&d.name);
+                notified.remove(id);
             }
             None => {}
         }
@@ -262,7 +268,7 @@ fn main() {
                 battery::init_thread();
                 let mut notified = HashSet::new();
                 loop {
-                    let devices = battery::read_devices();
+                    let devices = with_ids(battery::read_devices());
                     update_tray(&handle, &tx, devices.clone());
                     notify_low(&handle, &devices, &mut notified);
                     // Wakes early on "Refresh now"; a closed channel just means we sleep the full interval.
@@ -287,6 +293,26 @@ fn main() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod id_tests {
+    use super::{with_ids, Device};
+
+    #[test]
+    fn same_named_devices_get_separate_ids() {
+        let d = |name: &str| Device {
+            name: name.into(),
+            battery: Some(10),
+            connected: true,
+            kind: None,
+        };
+        let ids: Vec<String> = with_ids(vec![d("Dual Sense"), d("Mouse"), d("Dual Sense")])
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(ids, ["dev_Dual_Sense", "dev_Mouse", "dev_Dual_Sense_2"]);
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]

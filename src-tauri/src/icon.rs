@@ -13,6 +13,8 @@ const WHITE: [u8; 3] = [255, 255, 255];
 const GREEN: [u8; 3] = [76, 194, 80];
 const YELLOW: [u8; 3] = [255, 196, 0];
 const RED: [u8; 3] = [232, 52, 52];
+/// Below this the fill turns red; main.rs also uses it for the low-battery notification.
+pub const LOW: u8 = 15;
 
 type Rect = (f32, f32, f32, f32);
 
@@ -100,7 +102,7 @@ pub fn render(percent: Option<u8>, kind: Option<Kind>) -> Vec<u8> {
     let fill_r = (fill_w / 2.0).min(1.5);
     let fill_color = match percent {
         Some(p) if p > 60 => GREEN,
-        Some(p) if p >= 15 => YELLOW,
+        Some(p) if p >= LOW => YELLOW,
         _ => RED,
     };
 

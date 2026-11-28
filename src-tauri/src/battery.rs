@@ -164,8 +164,12 @@ mod win {
             BluetoothLEDevice::GetDeviceSelectorFromPairingState(true),
             true,
         ));
-        // A dual-mode device is listed once as classic and once as LE, with the same container
-        // (physical device). Keep one entry per container, preferring one with a battery value.
+        dedupe(all)
+    }
+
+    /// A dual-mode device is listed once as classic and once as LE, with the same container
+    /// (physical device). Keep one entry per container, preferring one with a battery value.
+    pub(super) fn dedupe(all: Vec<(Option<GUID>, Device)>) -> Vec<Device> {
         let mut out: Vec<(Option<GUID>, Device)> = Vec::new();
         for (container, d) in all {
             match out.iter_mut().find(|(c, _)| c.is_some() && *c == container) {
@@ -373,5 +377,37 @@ mod tests {
         assert_eq!(le_kind(Some(15), Some(2)), Some(Kind::Mouse));
         assert_eq!(le_kind(Some(37), None), Some(Kind::Headset));
         assert_eq!(le_kind(Some(15), None), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dedupe_keeps_one_entry_per_device_with_battery() {
+        use super::{win::dedupe, Device};
+        use windows::core::GUID;
+        let d = |name: &str, battery| Device {
+            name: name.into(),
+            battery,
+            connected: true,
+            kind: None,
+        };
+        let (a, b) = (Some(GUID::from_u128(1)), Some(GUID::from_u128(2)));
+        let got = dedupe(vec![
+            (a, d("Sony classic", None)),
+            (b, d("Mouse", Some(70))),
+            (a, d("Sony LE", Some(30))),
+            (a, d("Sony other", None)),
+            (None, d("No id", Some(5))),
+            (None, d("No id", Some(6))),
+        ]);
+        let names: Vec<_> = got.iter().map(|d| (d.name.as_str(), d.battery)).collect();
+        assert_eq!(
+            names,
+            [
+                ("Sony LE", Some(30)),
+                ("Mouse", Some(70)),
+                ("No id", Some(5)),
+                ("No id", Some(6)),
+            ]
+        );
     }
 }
