@@ -156,18 +156,31 @@ mod win {
     }
 
     pub fn read_devices() -> Vec<Device> {
-        let mut out = enumerate(
+        let mut all = enumerate(
             BluetoothDevice::GetDeviceSelectorFromPairingState(true),
             false,
         );
-        out.extend(enumerate(
+        all.extend(enumerate(
             BluetoothLEDevice::GetDeviceSelectorFromPairingState(true),
             true,
         ));
-        out
+        // A dual-mode device is listed once as classic and once as LE, with the same container
+        // (physical device). Keep one entry per container, preferring one with a battery value.
+        let mut out: Vec<(Option<GUID>, Device)> = Vec::new();
+        for (container, d) in all {
+            match out.iter_mut().find(|(c, _)| c.is_some() && *c == container) {
+                Some((_, kept)) if kept.battery.is_none() && d.battery.is_some() => *kept = d,
+                Some(_) => {}
+                None => out.push((container, d)),
+            }
+        }
+        out.into_iter().map(|(_, d)| d).collect()
     }
 
-    fn enumerate(selector: windows::core::Result<HSTRING>, le: bool) -> Vec<Device> {
+    fn enumerate(
+        selector: windows::core::Result<HSTRING>,
+        le: bool,
+    ) -> Vec<(Option<GUID>, Device)> {
         let Ok(selector) = selector else {
             return vec![];
         };
@@ -204,12 +217,12 @@ mod win {
                         .and_then(|o| o.cast::<IReference<u16>>().ok())
                         .and_then(|r| r.Value().ok())
                 };
+                let container = get(CONTAINER_PROP)
+                    .and_then(|o| o.cast::<IReference<GUID>>().ok())
+                    .and_then(|r| r.Value().ok());
                 // Classic headsets report battery on a service sub-device (Hands-Free), not here.
                 if battery.is_none() && connected {
-                    battery = get(CONTAINER_PROP)
-                        .and_then(|o| o.cast::<IReference<GUID>>().ok())
-                        .and_then(|r| r.Value().ok())
-                        .and_then(|c| container_battery(&c));
+                    battery = container.as_ref().and_then(container_battery);
                 }
                 if battery.is_none() && le && connected {
                     battery = info.Id().ok().and_then(gatt_battery_timeout);
@@ -219,12 +232,13 @@ mod win {
                 } else {
                     cod_kind(u16_prop(COD_MAJOR), u16_prop(COD_MINOR))
                 };
-                Device {
+                let device = Device {
                     kind: kind.or_else(|| Kind::from_name(&name)),
                     name,
                     battery,
                     connected,
-                }
+                };
+                (container, device)
             })
             .collect()
     }
@@ -254,7 +268,7 @@ mod win {
 
     /// Classic Class of Device: major 4 = audio/video; major 5 = peripheral, where minor bits 4-5
     /// are 1 = keyboard, 2 = pointing device.
-    fn cod_kind(major: Option<u16>, minor: Option<u16>) -> Option<Kind> {
+    pub(super) fn cod_kind(major: Option<u16>, minor: Option<u16>) -> Option<Kind> {
         match (major?, minor.unwrap_or(0) >> 4 & 3) {
             (4, _) => Some(Kind::Headset),
             (5, 1) => Some(Kind::Keyboard),
@@ -264,7 +278,7 @@ mod win {
     }
 
     /// LE appearance: category 15 = HID (sub 1 keyboard, 2 mouse); 33 audio sink, 37 wearable audio.
-    fn le_kind(category: Option<u16>, sub: Option<u16>) -> Option<Kind> {
+    pub(super) fn le_kind(category: Option<u16>, sub: Option<u16>) -> Option<Kind> {
         match (category?, sub.unwrap_or(0)) {
             (15, 1) => Some(Kind::Keyboard),
             (15, 2) => Some(Kind::Mouse),
@@ -343,5 +357,21 @@ mod tests {
         ] {
             assert_eq!(Kind::from_name(n), k, "{n}");
         }
+    }
+
+    /// Values as Windows reported them for real devices (ULT WEAR, K65 PLUS, DualSense).
+    #[cfg(windows)]
+    #[test]
+    fn kind_from_windows_device_class() {
+        use super::win::{cod_kind, le_kind};
+        assert_eq!(cod_kind(Some(4), Some(1)), Some(Kind::Headset));
+        assert_eq!(cod_kind(Some(5), Some(0x10)), Some(Kind::Keyboard));
+        assert_eq!(cod_kind(Some(5), Some(0x20)), Some(Kind::Mouse));
+        assert_eq!(cod_kind(Some(5), Some(2)), None); // gamepad
+        assert_eq!(cod_kind(None, None), None);
+        assert_eq!(le_kind(Some(15), Some(1)), Some(Kind::Keyboard));
+        assert_eq!(le_kind(Some(15), Some(2)), Some(Kind::Mouse));
+        assert_eq!(le_kind(Some(37), None), Some(Kind::Headset));
+        assert_eq!(le_kind(Some(15), None), None);
     }
 }
