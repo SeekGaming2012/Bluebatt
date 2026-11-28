@@ -1,35 +1,24 @@
-//! Draws the 32x32 RGBA tray icon: a coloured square with the battery % in a 3x5 pixel font.
+//! Draws the 32x32 RGBA tray icon: a coloured square with the battery % in a 3x5 pixel font,
+//! optionally under a small device pictogram.
 
 use crate::battery::Kind;
 
 pub const SIZE: usize = 32;
 
-/// Small pictograms drawn above the number, one string per row ('#' = white).
+/// Pictograms drawn in the top half, one string per row ('#' = white). All are 5 rows tall.
+/// With a pictogram the layout is a 16x16 logical grid drawn at 2x, so it also survives
+/// being scaled down to 16x16.
 fn glyph(kind: Kind) -> &'static [&'static str] {
     match kind {
         Kind::Keyboard => &[
-            "##############",
-            "#.#.#.#.#.#..#",
-            "#............#",
-            "#.#.#.#.#.#..#",
-            "#............#",
-            "#..########..#",
-            "##############",
+            "#.#.#.#.#.#",
+            "...........",
+            ".#.#.#.#.#.",
+            "...........",
+            "..#######..",
         ],
-        Kind::Mouse => &[
-            ".######.", "#..##..#", "#..##..#", "#......#", "#......#", "#......#", "#......#",
-            ".######.",
-        ],
-        Kind::Headset => &[
-            "..########..",
-            ".#........#.",
-            "#..........#",
-            "#..........#",
-            "###......###",
-            "###......###",
-            "###......###",
-            ".##......##.",
-        ],
+        Kind::Mouse => &["##.##", "#...#", "#...#", "#...#", ".###."],
+        Kind::Headset => &[".#####.", "#.....#", "#.....#", "##...##", "##...##"],
     }
 }
 
@@ -57,11 +46,19 @@ fn color(percent: Option<u8>) -> [u8; 4] {
     }
 }
 
-/// Returns SIZE*SIZE*4 RGBA bytes. `None` draws a grey "?". A `kind` shrinks the number
-/// and puts a pictogram above it.
+fn fill(px: &mut [u8], x: usize, y: usize, scale: usize) {
+    for dy in 0..scale {
+        for dx in 0..scale {
+            let o = ((y + dy) * SIZE + x + dx) * 4;
+            px[o..o + 4].copy_from_slice(&[255, 255, 255, 255]);
+        }
+    }
+}
+
+/// Returns SIZE*SIZE*4 RGBA bytes. `None` draws a grey "?". With a `kind` the top half holds
+/// a pictogram and the bottom half the number; without one the number fills the square.
 pub fn render(percent: Option<u8>, kind: Option<Kind>) -> Vec<u8> {
-    let bg = color(percent);
-    let mut px: Vec<u8> = bg.repeat(SIZE * SIZE);
+    let mut px: Vec<u8> = color(percent).repeat(SIZE * SIZE);
     let glyphs: Vec<usize> = match percent {
         Some(p) => p
             .min(100)
@@ -72,23 +69,33 @@ pub fn render(percent: Option<u8>, kind: Option<Kind>) -> Vec<u8> {
         None => vec![10],
     };
     let n = glyphs.len();
-    let scale = ((SIZE - 2) / (4 * n - 1)).min(if kind.is_some() { 3 } else { 6 });
-    let (w, h) = ((4 * n - 1) * scale, 5 * scale);
-    let x0 = (SIZE - w) / 2;
-    let y0 = if kind.is_some() {
-        SIZE - h - 2
+    // With a pictogram, 1 logical px of the 16x16 grid = `u` real px: pictogram on rows 2..7,
+    // number on rows 9..14, so a 2x downscale keeps whole pixels.
+    let u = SIZE / 16;
+    let scale = if kind.is_some() {
+        u
     } else {
-        (SIZE - h) / 2
+        ((SIZE - 2) / (4 * n - 1)).min(6)
+    };
+    let (w, h) = ((4 * n - 1) * scale, 5 * scale);
+    // Centre on whole logical pixels (round the margin down) so a 2x downscale stays sharp.
+    let x0 = if kind.is_some() {
+        (16 - (4 * n - 1)) / 2 * u
+    } else {
+        ((SIZE - w) / 2) & !1
+    };
+    let y0 = if kind.is_some() {
+        9 * u
+    } else {
+        ((SIZE - h) / 2) & !1
     };
     if let Some(k) = kind {
         let rows = glyph(k);
-        let gx = (SIZE - rows[0].len()) / 2;
-        let gy = 2 + (y0 - 2 - rows.len()) / 2;
+        let gx = (16 - rows[0].len()) / 2 * u;
         for (r, row) in rows.iter().enumerate() {
             for (c, ch) in row.bytes().enumerate() {
                 if ch == b'#' {
-                    let o = ((gy + r) * SIZE + gx + c) * 4;
-                    px[o..o + 4].copy_from_slice(&[255, 255, 255, 255]);
+                    fill(&mut px, gx + c * u, (2 + r) * u, u);
                 }
             }
         }
@@ -97,14 +104,7 @@ pub fn render(percent: Option<u8>, kind: Option<Kind>) -> Vec<u8> {
         for (row, bits) in FONT[g].iter().enumerate() {
             for col in 0..3 {
                 if bits >> (2 - col) & 1 == 1 {
-                    for dy in 0..scale {
-                        for dx in 0..scale {
-                            let x = x0 + (i * 4 + col) * scale + dx;
-                            let y = y0 + row * scale + dy;
-                            let o = (y * SIZE + x) * 4;
-                            px[o..o + 4].copy_from_slice(&[255, 255, 255, 255]);
-                        }
-                    }
+                    fill(&mut px, x0 + (i * 4 + col) * scale, y0 + row * scale, scale);
                 }
             }
         }
