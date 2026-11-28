@@ -5,12 +5,13 @@ Windows system-tray app that shows the battery level of your Bluetooth devices.
 ## What it does
 - One tray icon per connected device that reports a battery level: a Windows 11 style battery (green above 60%, yellow 15-60%, red below 15%) with a keyboard, mouse or headset pictogram and the percentage above it.
 - The tray menu lists those devices with their battery %, plus "Start with system", "Refresh now" and "Quit".
+- Tray menu > "Show on screen": a small always-on-top panel listing every device's battery %. Drag it to any monitor (Windows only shows tray icons on the main one); it reopens where you left it. Untested on real hardware.
 - A notification when a device drops below 15%.
 - Checks every 10 seconds, or right away with "Refresh now".
 - Devices that are disconnected or report no battery level are not shown.
 
 ## Stack
-Rust + Tauri (tray-only, no main window).
+Rust + Tauri (tray app; its only window is the optional on-screen panel).
 
 ## How battery levels are read
 - All devices: the Windows device property `{104EA319-6EE2-4701-BD47-8DDBF425BBE5}, 2`, read through WinRT `DeviceInformation` (the `windows` crate). Headsets often have it only on a sub-device (Hands-Free), which is found by the device's container ID.

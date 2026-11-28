@@ -15,7 +15,9 @@ use tauri::{
     image::Image,
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{TrayIcon, TrayIconBuilder},
-    AppHandle, RunEvent,
+    webview::PageLoadEvent,
+    AppHandle, LogicalSize, Manager, PhysicalPosition, RunEvent, WebviewUrl, WebviewWindowBuilder,
+    WindowEvent,
 };
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_notification::NotificationExt;
@@ -104,6 +106,16 @@ fn build_tray(app: &AppHandle, id: &str, tx: &mpsc::Sender<()>) -> tauri::Result
                 #[cfg(target_os = "linux")]
                 fix_autostart_file(app);
             }
+            "overlay" => {
+                let shown = app
+                    .get_webview_window(OVERLAY)
+                    .is_some_and(|w| w.is_visible().unwrap_or(false));
+                if shown {
+                    hide_overlay(app);
+                } else {
+                    let _ = open_overlay(app);
+                }
+            }
             "quit" => app.exit(0),
             _ => {}
         })
@@ -177,6 +189,17 @@ fn update_tray_main(
         on,
         None::<&str>,
     )?)?;
+    let overlay_on = app
+        .get_webview_window(OVERLAY)
+        .is_some_and(|w| w.is_visible().unwrap_or(false));
+    menu.append(&CheckMenuItem::with_id(
+        app,
+        "overlay",
+        "Show on screen",
+        true,
+        overlay_on,
+        None::<&str>,
+    )?)?;
     menu.append(&MenuItem::with_id(
         app,
         "refresh",
@@ -229,6 +252,124 @@ fn update_tray_main(
 
 static SHOWN: Mutex<Option<Vec<String>>> = Mutex::new(None);
 
+/// Small always-on-top window that can be dragged to any monitor (Windows only shows tray
+/// icons on the main taskbar).
+const OVERLAY: &str = "overlay";
+const OVERLAY_WIDTH: f64 = 220.0;
+const ROW: f64 = 22.0;
+
+/// Latest `render(...)` call for the overlay and its row count, replayed when the page loads.
+static OVERLAY_JS: Mutex<(String, usize)> = Mutex::new((String::new(), 1));
+
+fn overlay_height(rows: usize) -> f64 {
+    rows.max(1) as f64 * ROW + 12.0
+}
+
+/// Saved as "<shown 0|1> <x> <y>" (physical pixels) in the app config dir.
+#[derive(Debug, PartialEq)]
+struct OverlayState {
+    shown: bool,
+    pos: Option<(i32, i32)>,
+}
+
+fn parse_state(s: &str) -> OverlayState {
+    let mut it = s.split_whitespace();
+    let shown = it.next() == Some("1");
+    let mut num = || it.next().and_then(|v| v.parse().ok());
+    let pos = num().zip(num());
+    OverlayState { shown, pos }
+}
+
+fn state_file(app: &AppHandle) -> Option<std::path::PathBuf> {
+    app.path()
+        .app_config_dir()
+        .ok()
+        .map(|d| d.join("overlay.txt"))
+}
+
+fn load_state(app: &AppHandle) -> OverlayState {
+    let s = state_file(app).and_then(|p| std::fs::read_to_string(p).ok());
+    parse_state(s.as_deref().unwrap_or(""))
+}
+
+/// Read from disk once; dragging fires many `Moved` events, so only write after that.
+static STATE: Mutex<Option<OverlayState>> = Mutex::new(None);
+
+fn save_state(app: &AppHandle, change: impl FnOnce(&mut OverlayState)) {
+    let mut guard = STATE.lock().unwrap();
+    let st = guard.get_or_insert_with(|| load_state(app));
+    change(st);
+    let (x, y) = st.pos.map_or((String::new(), String::new()), |(x, y)| {
+        (x.to_string(), y.to_string())
+    });
+    if let Some(p) = state_file(app) {
+        let _ = std::fs::create_dir_all(p.parent().unwrap());
+        let _ = std::fs::write(p, format!("{} {x} {y}", st.shown as u8));
+    }
+}
+
+fn open_overlay(app: &AppHandle) -> tauri::Result<()> {
+    save_state(app, |s| s.shown = true);
+    if let Some(w) = app.get_webview_window(OVERLAY) {
+        return w.show();
+    }
+    let rows = OVERLAY_JS.lock().unwrap().1;
+    let w = WebviewWindowBuilder::new(app, OVERLAY, WebviewUrl::default())
+        .title("Bluebatt")
+        .inner_size(OVERLAY_WIDTH, overlay_height(rows))
+        .decorations(false)
+        .resizable(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focused(false)
+        .visible(false)
+        .on_page_load(|w, p| {
+            if p.event() == PageLoadEvent::Finished {
+                let _ = w.eval(&OVERLAY_JS.lock().unwrap().0);
+            }
+        })
+        .build()?;
+    // Only restore the saved spot if it is still on a connected monitor.
+    let saved = STATE.lock().unwrap().as_ref().and_then(|s| s.pos);
+    if let Some((x, y)) = saved {
+        let on_screen = w.available_monitors()?.iter().any(|m| {
+            let (p, s) = (m.position(), m.size());
+            x >= p.x && y >= p.y && x < p.x + s.width as i32 && y < p.y + s.height as i32
+        });
+        if on_screen {
+            w.set_position(PhysicalPosition::new(x, y))?;
+        }
+    }
+    let app2 = app.clone();
+    w.on_window_event(move |e| match e {
+        WindowEvent::Moved(p) => save_state(&app2, |s| s.pos = Some((p.x, p.y))),
+        // Ignore Alt+F4: only the tray checkbox shows or hides it, so the tick stays right.
+        WindowEvent::CloseRequested { api, .. } => api.prevent_close(),
+        _ => {}
+    });
+    w.show()
+}
+
+fn hide_overlay(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window(OVERLAY) {
+        let _ = w.hide();
+    }
+    save_state(app, |s| s.shown = false);
+}
+
+fn update_overlay(app: &AppHandle, devices: &[(String, Device)]) {
+    let rows: Vec<(&str, u8)> = devices
+        .iter()
+        .filter_map(|(_, d)| Some((d.name.as_str(), d.battery?)))
+        .collect();
+    let js = format!("render({}, {LOW})", serde_json::to_string(&rows).unwrap());
+    *OVERLAY_JS.lock().unwrap() = (js.clone(), rows.len());
+    if let Some(w) = app.get_webview_window(OVERLAY) {
+        let _ = w.eval(&js);
+        let _ = w.set_size(LogicalSize::new(OVERLAY_WIDTH, overlay_height(rows.len())));
+    }
+}
+
 /// Notifies once when a device drops below LOW; re-arms when it recovers.
 fn notify_low(app: &AppHandle, devices: &[(String, Device)], notified: &mut HashSet<String>) {
     for (id, d) in devices {
@@ -265,6 +406,9 @@ fn main() {
             let handle = app.handle().clone();
             // Give Quit/Refresh a menu before the first (possibly slow) poll finishes.
             update_tray(&handle, &tx, vec![]);
+            if load_state(&handle).shown {
+                let _ = open_overlay(&handle);
+            }
             thread::spawn(move || {
                 battery::init_thread();
                 let mut notified = HashSet::new();
@@ -274,6 +418,7 @@ fn main() {
                     // Redrawing writes icon files on Linux and makes some panels flicker; skip it
                     // when nothing changed.
                     if last.as_ref() != Some(&devices) {
+                        update_overlay(&handle, &devices);
                         update_tray(&handle, &tx, devices.clone());
                         last = Some(devices.clone());
                     }
@@ -293,7 +438,7 @@ fn main() {
             if let RunEvent::Exit = event {
                 eprintln!("bluebatt: exiting normally");
             }
-            // No windows exist, so keep running unless Quit asked for an exit code.
+            // Tray app: keep running with no (visible) window unless Quit asked for an exit code.
             if let RunEvent::ExitRequested { api, code, .. } = event {
                 if code.is_none() {
                     api.prevent_exit();
@@ -319,6 +464,16 @@ mod id_tests {
             .map(|(id, _)| id)
             .collect();
         assert_eq!(ids, ["dev_Dual_Sense", "dev_Mouse", "dev_Dual_Sense_2"]);
+    }
+
+    #[test]
+    fn parses_overlay_state() {
+        use super::{parse_state, OverlayState};
+        let st = |shown, pos| OverlayState { shown, pos };
+        assert_eq!(parse_state("1 -1920 40"), st(true, Some((-1920, 40))));
+        assert_eq!(parse_state("0  "), st(false, None));
+        assert_eq!(parse_state(""), st(false, None));
+        assert_eq!(parse_state("1 12"), st(true, None));
     }
 }
 

@@ -1,2 +1,33 @@
 <!doctype html>
-<html><head><meta charset="utf-8"><title>Bluebatt</title></head><body></body></html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Bluebatt</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f3f3f3; --fg: #1b1b1b; --low: #c42b1c; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #202020; --fg: #f3f3f3; --low: #ff6b5e; } }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); overflow: hidden;
+    font: 13px "Segoe UI", system-ui, sans-serif; cursor: default; user-select: none; }
+  body { padding: 6px 10px; box-sizing: border-box; }
+  /* Children ignore the mouse so every click lands on the body's drag region. */
+  body * { pointer-events: none; }
+  .row { display: flex; gap: 8px; height: 22px; align-items: center; }
+  .name { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .low { color: var(--low); font-weight: 600; }
+</style>
+</head>
+<body data-tauri-drag-region>
+<script>
+  // Called from Rust with [[name, percent], ...] and the low-battery limit.
+  function render(rows, low) {
+    document.body.replaceChildren(...(rows.length ? rows : [["No devices with battery info", null]]).map(([name, pct]) => {
+      const row = document.createElement("div"), n = document.createElement("span"), p = document.createElement("span");
+      row.className = "row"; n.className = "name"; n.textContent = name;
+      if (pct !== null) { p.textContent = pct + "%"; if (pct < low) p.className = "low"; }
+      row.append(n, p);
+      return row;
+    }));
+  }
+</script>
+</body>
+</html>
