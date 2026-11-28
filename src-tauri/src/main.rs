@@ -19,8 +19,8 @@ use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::TrayIconBuilder,
     webview::PageLoadEvent,
-    AppHandle, LogicalSize, Manager, PhysicalPosition, RunEvent, WebviewUrl, WebviewWindowBuilder,
-    WindowEvent,
+    AppHandle, LogicalSize, Manager, PhysicalPosition, PhysicalSize, RunEvent, WebviewUrl,
+    WebviewWindowBuilder, WindowEvent,
 };
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_notification::NotificationExt;
@@ -128,7 +128,11 @@ fn show(
 ) -> tauri::Result<()> {
     let tray = match app.tray_by_id(id) {
         Some(t) => t,
-        None => TrayIconBuilder::with_id(id).build(app)?,
+        None => {
+            // Windows puts a new tray icon left of the others; a hidden one keeps its slot.
+            ORDER.lock().unwrap().insert(0, id.to_string());
+            TrayIconBuilder::with_id(id).build(app)?
+        }
     };
     // It may have been hidden when the device went away.
     tray.set_visible(true)?;
@@ -222,32 +226,19 @@ fn update_tray_main(app: &AppHandle, devices: &[(String, Device)]) -> tauri::Res
     // Hide icons that were shown last time but not now. Hidden, not removed: Windows remembers
     // "always show" per icon number, and a re-created icon would get a new number and be hidden
     // behind the ^ arrow again when the device comes back.
-    let before = SHOWN
-        .lock()
-        .unwrap()
-        .replace(keep.clone())
-        .unwrap_or_default();
-    for id in &before {
-        if !keep.contains(id) {
-            if let Some(t) = app.tray_by_id(id) {
-                let _ = t.set_visible(false);
-            }
+    let before = std::mem::replace(&mut *SHOWN.lock().unwrap(), keep.clone());
+    for id in before.iter().filter(|id| !keep.contains(id)) {
+        if let Some(t) = app.tray_by_id(id) {
+            let _ = t.set_visible(false);
         }
     }
-    let mut order = ORDER.lock().unwrap();
-    for id in keep.iter().filter(|id| !before.contains(id)) {
-        order.retain(|o| o != id);
-        order.insert(0, id.clone());
-    }
-    drop(order);
     update_overlay(app, &devices);
     Ok(())
 }
 
-static SHOWN: Mutex<Option<Vec<String>>> = Mutex::new(None);
+static SHOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// Tray ids, newest shown first: Windows puts a newly shown tray icon left of the others, and
-/// the second-taskbar copy follows the same order.
+/// Tray ids, newest created first: the order Windows shows them in, copied on the second taskbar.
 static ORDER: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Windows shows tray icons only on the main taskbar. "Show on second taskbar" draws the same
@@ -322,29 +313,70 @@ fn overlay_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
 }
 
 /// Position and size for `icons` icons at the right end of the first non-main monitor's
-/// taskbar, left of its clock. None with one monitor or when that taskbar is not at the bottom.
+/// taskbar, left of its clock. None with one monitor, when that taskbar is not at the bottom,
+/// or while something is fullscreen there (Windows hides the taskbar then).
 fn taskbar_spot(
     app: &AppHandle,
     icons: usize,
-) -> Option<(PhysicalPosition<i32>, tauri::PhysicalSize<i32>)> {
+) -> Option<(PhysicalPosition<i32>, PhysicalSize<i32>)> {
     let main = app.primary_monitor().ok()??;
     let monitors = app.available_monitors().ok()?;
     monitors
         .iter()
-        .filter(|m| m.position() != main.position())
+        .filter(|m| m.position() != main.position() && !fullscreen_on(m))
         .find_map(|m| {
-            let (pos, size, work) = (m.position(), m.size(), m.work_area());
-            let bar_top = work.position.y + work.size.height as i32;
-            let bar_height = pos.y + size.height as i32 - bar_top;
-            let panel = overlay_size(icons).to_physical::<i32>(m.scale_factor());
-            if bar_height < panel.height {
-                return None;
-            }
-            let clock = (CLOCK_WIDTH * m.scale_factor()) as i32;
-            let x = pos.x + size.width as i32 - clock - panel.width;
-            let y = bar_top + (bar_height - panel.height) / 2;
-            Some((PhysicalPosition::new(x, y), panel))
+            let work = m.work_area();
+            let work_bottom = work.position.y + work.size.height as i32;
+            spot_in_taskbar(
+                *m.position(),
+                *m.size(),
+                work_bottom,
+                m.scale_factor(),
+                icons,
+            )
         })
+}
+
+/// The geometry behind `taskbar_spot`, in physical pixels. The taskbar is the strip between
+/// the work area's bottom and the monitor's bottom.
+fn spot_in_taskbar(
+    pos: PhysicalPosition<i32>,
+    size: PhysicalSize<u32>,
+    work_bottom: i32,
+    scale: f64,
+    icons: usize,
+) -> Option<(PhysicalPosition<i32>, PhysicalSize<i32>)> {
+    let bar_height = pos.y + size.height as i32 - work_bottom;
+    let panel = overlay_size(icons).to_physical::<i32>(scale);
+    if bar_height < panel.height {
+        return None;
+    }
+    let clock = (CLOCK_WIDTH * scale) as i32;
+    let x = pos.x + size.width as i32 - clock - panel.width;
+    let y = work_bottom + (bar_height - panel.height) / 2;
+    Some((PhysicalPosition::new(x, y), panel))
+}
+
+/// True when the window in front fills exactly this monitor: a fullscreen video or game.
+/// Maximized windows stop at the taskbar and the desktop spans all monitors, so neither counts.
+#[cfg(windows)]
+fn fullscreen_on(m: &tauri::Monitor) -> bool {
+    use windows::Win32::{
+        Foundation::RECT,
+        UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect},
+    };
+    let mut r = RECT::default();
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.is_invalid() || unsafe { GetWindowRect(hwnd, &mut r) }.is_err() {
+        return false;
+    }
+    let (p, s) = (m.position(), m.size());
+    (r.left, r.top, r.right, r.bottom) == (p.x, p.y, p.x + s.width as i32, p.y + s.height as i32)
+}
+
+#[cfg(not(windows))]
+fn fullscreen_on(_: &tauri::Monitor) -> bool {
+    false
 }
 
 /// Shows the panel in the second taskbar when the option is on and that taskbar exists,
@@ -524,6 +556,32 @@ mod id_tests {
         assert_eq!(at(Some(10)), 0);
         assert_eq!(at(Some(15)), 0); // recovered: re-arms
         assert_eq!(at(Some(14)), 1);
+    }
+
+    #[test]
+    fn second_taskbar_spot() {
+        use super::spot_in_taskbar;
+        use tauri::{PhysicalPosition as P, PhysicalSize as S};
+        // Leo's setup: second monitor left of the main one, 1080p, 48 px taskbar at the bottom.
+        let left = P::new(-1920, 0);
+        let hd = S::new(1920, 1080);
+        // 2 icons = 64x32, right edge 96 px (clock) from the monitor edge, centred in the bar.
+        assert_eq!(
+            spot_in_taskbar(left, hd, 1032, 1.0, 2),
+            Some((P::new(-160, 1040), S::new(64, 32)))
+        );
+        // No devices still shows one (empty) icon.
+        assert_eq!(
+            spot_in_taskbar(left, hd, 1032, 1.0, 0),
+            Some((P::new(-128, 1040), S::new(32, 32)))
+        );
+        // 150% scale: everything 1.5x (72 px taskbar).
+        assert_eq!(
+            spot_in_taskbar(P::new(1920, 0), hd, 1008, 1.5, 1),
+            Some((P::new(1920 + 1920 - 144 - 48, 1020), S::new(48, 48)))
+        );
+        // Taskbar hidden, on top or on a side: no bottom strip, so no spot.
+        assert_eq!(spot_in_taskbar(left, hd, 1080, 1.0, 2), None);
     }
 }
 
