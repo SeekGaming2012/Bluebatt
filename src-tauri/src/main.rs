@@ -267,9 +267,15 @@ fn main() {
             thread::spawn(move || {
                 battery::init_thread();
                 let mut notified = HashSet::new();
+                let mut last = None;
                 loop {
                     let devices = with_ids(battery::read_devices());
-                    update_tray(&handle, &tx, devices.clone());
+                    // Redrawing writes icon files on Linux and makes some panels flicker; skip it
+                    // when nothing changed.
+                    if last.as_ref() != Some(&devices) {
+                        update_tray(&handle, &tx, devices.clone());
+                        last = Some(devices.clone());
+                    }
                     notify_low(&handle, &devices, &mut notified);
                     // Wakes early on "Refresh now"; a closed channel just means we sleep the full interval.
                     if let Err(mpsc::RecvTimeoutError::Disconnected) = rx.recv_timeout(POLL) {
