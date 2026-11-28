@@ -13,9 +13,10 @@ Windows system-tray app (Rust + Tauri v2) that shows the battery level of paired
 - `src-tauri/src/main.rs`: tray icon, menu, polling thread (every 10 s, plus a "Refresh now" menu item; the tray is redrawn only when a device changed), low-battery notifications (< 15%, same as the red icon).
 - `src-tauri/src/battery.rs`: reads devices into `Device { name, battery: Option<u8>, connected, kind: Option<Kind> }`.
 - `src-tauri/src/icon.rs`: draws the 32x32 RGBA tray icon, a copy of the Windows 11 battery icon (outline + fill: green > 60%, yellow 15-60%, red < 15%) under a top row with the keyboard/mouse/headset pictogram (left, when known) and the % number (right).
-- Overlay: tray checkbox "Show on screen" opens a small always-on-top window (`src/index.html`, created in `main.rs`) that can be dragged to any monitor, since Windows shows tray icons only on the main taskbar. Shown state and position are saved in `overlay.txt` in the app config dir. Untested on real hardware.
+- Overlay: Windows shows tray icons only on the main taskbar, so tray checkbox "Show on second taskbar" (saved as `1`/`0` in `overlay.txt` in the app config dir) pins a see-through always-on-top window (`src/index.html`, created in `main.rs`) in the first non-main monitor's taskbar, left of its clock (`CLOCK_WIDTH` measured at 100% scale). It copies the tray: 16 px icons in 32 px slots, newest shown icon on the left (`ORDER`), same tooltips. A thread re-places and re-raises it every second (monitor changes; clicking a taskbar covers it) and hides it when there is no second bottom taskbar. Checked on Leo's two 1080p monitors at 100% scale, so far only with the empty icon.
+- Tray menu clicks: one app-wide `Builder::on_menu_event`. A tray's own `on_menu_event` receives every menu click, so one per tray icon ran each toggle once per icon.
 - Autostart: tray checkbox "Start with system" via `tauri-plugin-autostart` (untested on both OSes).
-- `src/index.html`: the overlay page; Rust fills it with `render([[name, pct], ...], LOW)` via `eval`.
+- `src/index.html`: the overlay page; Rust fills it with `render([[tooltip, rgba], ...])` (the tray icons' pixels) via `eval`.
 
 ## How battery is read (Windows)
 - Enumerate paired devices with `DeviceInformation::FindAllAsyncAqsFilterAndAdditionalProperties` for both `BluetoothDevice` (classic) and `BluetoothLEDevice` selectors.

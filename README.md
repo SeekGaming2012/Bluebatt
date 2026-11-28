@@ -5,7 +5,7 @@ Windows system-tray app that shows the battery level of your Bluetooth devices.
 ## What it does
 - One tray icon per connected device that reports a battery level: a Windows 11 style battery (green above 60%, yellow 15-60%, red below 15%) with a keyboard, mouse or headset pictogram and the percentage above it.
 - The tray menu lists those devices with their battery %, plus "Start with system", "Refresh now" and "Quit".
-- Tray menu > "Show on screen": a small always-on-top panel listing every device's battery %. Drag it to any monitor (Windows only shows tray icons on the main one); it reopens where you left it. Untested on real hardware.
+- Tray menu > "Show on second taskbar" (checkbox): Windows only shows tray icons on the main taskbar, so this draws the same icons, same size and order, in your second monitor's taskbar next to its clock.
 - A notification when a device drops below 15%.
 - Checks every 10 seconds, or right away with "Refresh now".
 - Devices that are disconnected or report no battery level are not shown.

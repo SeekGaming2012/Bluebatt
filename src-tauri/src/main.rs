@@ -7,7 +7,10 @@ use battery::{Device, Kind};
 use icon::LOW;
 use std::{
     collections::HashSet,
-    sync::{mpsc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Mutex,
+    },
     thread,
     time::Duration,
 };
@@ -107,14 +110,8 @@ fn on_menu(app: &AppHandle, id: &str, tx: &mpsc::Sender<()>) {
             fix_autostart_file(app);
         }
         "overlay" => {
-            let shown = app
-                .get_webview_window(OVERLAY)
-                .is_some_and(|w| w.is_visible().unwrap_or(false));
-            if shown {
-                hide_overlay(app);
-            } else {
-                let _ = open_overlay(app);
-            }
+            set_overlay_on(app, !OVERLAY_ON.load(Ordering::Relaxed));
+            place_overlay(app);
         }
         "quit" => app.exit(0),
         _ => {}
@@ -183,15 +180,12 @@ fn update_tray_main(app: &AppHandle, devices: &[(String, Device)]) -> tauri::Res
         on,
         None::<&str>,
     )?)?;
-    let overlay_on = app
-        .get_webview_window(OVERLAY)
-        .is_some_and(|w| w.is_visible().unwrap_or(false));
     menu.append(&CheckMenuItem::with_id(
         app,
         "overlay",
-        "Show on screen",
+        "Show on second taskbar",
         true,
-        overlay_on,
+        OVERLAY_ON.load(Ordering::Relaxed),
         None::<&str>,
     )?)?;
     menu.append(&MenuItem::with_id(
@@ -228,51 +222,52 @@ fn update_tray_main(app: &AppHandle, devices: &[(String, Device)]) -> tauri::Res
     // Hide icons that were shown last time but not now. Hidden, not removed: Windows remembers
     // "always show" per icon number, and a re-created icon would get a new number and be hidden
     // behind the ^ arrow again when the device comes back.
-    for id in SHOWN
+    let before = SHOWN
         .lock()
         .unwrap()
         .replace(keep.clone())
-        .unwrap_or_default()
-    {
-        if !keep.contains(&id) {
-            if let Some(t) = app.tray_by_id(&id) {
+        .unwrap_or_default();
+    for id in &before {
+        if !keep.contains(id) {
+            if let Some(t) = app.tray_by_id(id) {
                 let _ = t.set_visible(false);
             }
         }
     }
+    let mut order = ORDER.lock().unwrap();
+    for id in keep.iter().filter(|id| !before.contains(id)) {
+        order.retain(|o| o != id);
+        order.insert(0, id.clone());
+    }
+    drop(order);
+    update_overlay(app, &devices);
     Ok(())
 }
 
 static SHOWN: Mutex<Option<Vec<String>>> = Mutex::new(None);
 
-/// Small always-on-top window that can be dragged to any monitor (Windows only shows tray
-/// icons on the main taskbar).
-const OVERLAY: &str = "overlay";
-const OVERLAY_WIDTH: f64 = 220.0;
-const ROW: f64 = 22.0;
+/// Tray ids, newest shown first: Windows puts a newly shown tray icon left of the others, and
+/// the second-taskbar copy follows the same order.
+static ORDER: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// Latest `render(...)` call for the overlay and its row count, replayed when the page loads.
+/// Windows shows tray icons only on the main taskbar. "Show on second taskbar" draws the same
+/// icons in a see-through always-on-top window pinned to the second monitor's taskbar.
+const OVERLAY: &str = "overlay";
+/// Like the tray at 100% scale: 16 px icons in 32 px slots (sizes also in src/index.html).
+const SLOT: f64 = 32.0;
+/// Room left for the clock at the right end of a secondary taskbar.
+/// shortcut: measured on Windows 11 at 100% with the default clock; a wider clock would overlap.
+const CLOCK_WIDTH: f64 = 96.0;
+
+static OVERLAY_ON: AtomicBool = AtomicBool::new(false);
+/// Latest `render(...)` call for the overlay and its icon count, replayed when the page loads.
 static OVERLAY_JS: Mutex<(String, usize)> = Mutex::new((String::new(), 1));
 
-fn overlay_height(rows: usize) -> f64 {
-    rows.max(1) as f64 * ROW + 12.0
+fn overlay_size(icons: usize) -> LogicalSize<f64> {
+    LogicalSize::new(icons.max(1) as f64 * SLOT, SLOT)
 }
 
-/// Saved as "<shown 0|1> <x> <y>" (physical pixels) in the app config dir.
-#[derive(Debug, PartialEq)]
-struct OverlayState {
-    shown: bool,
-    pos: Option<(i32, i32)>,
-}
-
-fn parse_state(s: &str) -> OverlayState {
-    let mut it = s.split_whitespace();
-    let shown = it.next() == Some("1");
-    let mut num = || it.next().and_then(|v| v.parse().ok());
-    let pos = num().zip(num());
-    OverlayState { shown, pos }
-}
-
+/// "1" when the option is on, in the app config dir.
 fn state_file(app: &AppHandle) -> Option<std::path::PathBuf> {
     app.path()
         .app_config_dir()
@@ -280,37 +275,32 @@ fn state_file(app: &AppHandle) -> Option<std::path::PathBuf> {
         .map(|d| d.join("overlay.txt"))
 }
 
-fn load_state(app: &AppHandle) -> OverlayState {
-    let s = state_file(app).and_then(|p| std::fs::read_to_string(p).ok());
-    parse_state(s.as_deref().unwrap_or(""))
+fn load_overlay_on(app: &AppHandle) -> bool {
+    state_file(app)
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .is_some_and(|s| s.starts_with('1'))
 }
 
-/// Read from disk once; dragging fires many `Moved` events, so only write after that.
-static STATE: Mutex<Option<OverlayState>> = Mutex::new(None);
-
-fn save_state(app: &AppHandle, change: impl FnOnce(&mut OverlayState)) {
-    let mut guard = STATE.lock().unwrap();
-    let st = guard.get_or_insert_with(|| load_state(app));
-    change(st);
-    let (x, y) = st.pos.map_or((String::new(), String::new()), |(x, y)| {
-        (x.to_string(), y.to_string())
-    });
+fn set_overlay_on(app: &AppHandle, on: bool) {
+    OVERLAY_ON.store(on, Ordering::Relaxed);
     if let Some(p) = state_file(app) {
         let _ = std::fs::create_dir_all(p.parent().unwrap());
-        let _ = std::fs::write(p, format!("{} {x} {y}", st.shown as u8));
+        let _ = std::fs::write(p, if on { "1" } else { "0" });
     }
 }
 
-fn open_overlay(app: &AppHandle) -> tauri::Result<()> {
-    save_state(app, |s| s.shown = true);
+fn overlay_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
     if let Some(w) = app.get_webview_window(OVERLAY) {
-        return w.show();
+        return Ok(w);
     }
-    let rows = OVERLAY_JS.lock().unwrap().1;
     let w = WebviewWindowBuilder::new(app, OVERLAY, WebviewUrl::default())
         .title("Bluebatt")
-        .inner_size(OVERLAY_WIDTH, overlay_height(rows))
+        .inner_size(SLOT, SLOT)
+        // Without a minimum, Windows keeps the window at least ~136 px wide.
+        .min_inner_size(SLOT, SLOT)
         .decorations(false)
+        .shadow(false)
+        .transparent(true)
         .resizable(false)
         .always_on_top(true)
         .skip_taskbar(true)
@@ -322,45 +312,101 @@ fn open_overlay(app: &AppHandle) -> tauri::Result<()> {
             }
         })
         .build()?;
-    // Only restore the saved spot if it is still on a connected monitor.
-    let saved = STATE.lock().unwrap().as_ref().and_then(|s| s.pos);
-    if let Some((x, y)) = saved {
-        let on_screen = w.available_monitors()?.iter().any(|m| {
-            let (p, s) = (m.position(), m.size());
-            x >= p.x && y >= p.y && x < p.x + s.width as i32 && y < p.y + s.height as i32
-        });
-        if on_screen {
-            w.set_position(PhysicalPosition::new(x, y))?;
+    // Ignore Alt+F4: only the tray option shows or hides it.
+    w.on_window_event(|e| {
+        if let WindowEvent::CloseRequested { api, .. } = e {
+            api.prevent_close();
         }
-    }
-    let app2 = app.clone();
-    w.on_window_event(move |e| match e {
-        WindowEvent::Moved(p) => save_state(&app2, |s| s.pos = Some((p.x, p.y))),
-        // Ignore Alt+F4: only the tray checkbox shows or hides it, so the tick stays right.
-        WindowEvent::CloseRequested { api, .. } => api.prevent_close(),
-        _ => {}
     });
-    w.show()
+    Ok(w)
 }
 
-fn hide_overlay(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window(OVERLAY) {
-        let _ = w.hide();
-    }
-    save_state(app, |s| s.shown = false);
-}
-
-fn update_overlay(app: &AppHandle, devices: &[(String, Device)]) {
-    let rows: Vec<(&str, u8)> = devices
+/// Position and size for `icons` icons at the right end of the first non-main monitor's
+/// taskbar, left of its clock. None with one monitor or when that taskbar is not at the bottom.
+fn taskbar_spot(
+    app: &AppHandle,
+    icons: usize,
+) -> Option<(PhysicalPosition<i32>, tauri::PhysicalSize<i32>)> {
+    let main = app.primary_monitor().ok()??;
+    let monitors = app.available_monitors().ok()?;
+    monitors
         .iter()
-        .filter_map(|(_, d)| Some((d.name.as_str(), d.battery?)))
+        .filter(|m| m.position() != main.position())
+        .find_map(|m| {
+            let (pos, size, work) = (m.position(), m.size(), m.work_area());
+            let bar_top = work.position.y + work.size.height as i32;
+            let bar_height = pos.y + size.height as i32 - bar_top;
+            let panel = overlay_size(icons).to_physical::<i32>(m.scale_factor());
+            if bar_height < panel.height {
+                return None;
+            }
+            let clock = (CLOCK_WIDTH * m.scale_factor()) as i32;
+            let x = pos.x + size.width as i32 - clock - panel.width;
+            let y = bar_top + (bar_height - panel.height) / 2;
+            Some((PhysicalPosition::new(x, y), panel))
+        })
+}
+
+/// Shows the panel in the second taskbar when the option is on and that taskbar exists,
+/// otherwise hides it. Cheap when nothing changed.
+fn place_overlay(app: &AppHandle) {
+    let icons = OVERLAY_JS.lock().unwrap().1;
+    let spot = OVERLAY_ON
+        .load(Ordering::Relaxed)
+        .then(|| taskbar_spot(app, icons))
+        .flatten();
+    let Some((pos, size)) = spot else {
+        if let Some(w) = app.get_webview_window(OVERLAY) {
+            let _ = w.hide();
+        }
+        return;
+    };
+    let Ok(w) = overlay_window(app) else {
+        return;
+    };
+    if w.inner_size().ok() != Some(size.cast()) {
+        let _ = w.set_size(size);
+    }
+    if w.outer_position().ok() != Some(pos) {
+        let _ = w.set_position(pos);
+    }
+    if !w.is_visible().unwrap_or(false) {
+        let _ = w.show();
+    }
+    // Clicking a taskbar puts it above other always-on-top windows; re-raise (without taking
+    // focus). Tauri only re-stacks the window when the flag changes.
+    let _ = w.set_always_on_top(false);
+    let _ = w.set_always_on_top(true);
+}
+
+/// Every second: follow monitor and taskbar changes and stay above the taskbar.
+fn overlay_loop(app: AppHandle) {
+    thread::spawn(move || loop {
+        place_overlay(&app);
+        thread::sleep(Duration::from_secs(1));
+    });
+}
+
+/// Same icons and tooltips as the tray, in the tray's order.
+fn update_overlay(app: &AppHandle, devices: &[(&String, &Device, u8)]) {
+    let order = ORDER.lock().unwrap().clone();
+    let mut icons: Vec<(String, Vec<u8>)> = order
+        .iter()
+        .filter_map(|id| devices.iter().find(|(i, _, _)| *i == id))
+        .map(|(_, d, b)| (label(d, *b), icon::render(Some(*b), d.kind)))
         .collect();
-    let js = format!("render({}, {LOW})", serde_json::to_string(&rows).unwrap());
-    *OVERLAY_JS.lock().unwrap() = (js.clone(), rows.len());
+    if icons.is_empty() {
+        icons.push((
+            "No devices with battery info".into(),
+            icon::render(None, None),
+        ));
+    }
+    let js = format!("render({})", serde_json::to_string(&icons).unwrap());
+    *OVERLAY_JS.lock().unwrap() = (js.clone(), icons.len());
     if let Some(w) = app.get_webview_window(OVERLAY) {
         let _ = w.eval(&js);
-        let _ = w.set_size(LogicalSize::new(OVERLAY_WIDTH, overlay_height(rows.len())));
     }
+    place_overlay(app);
 }
 
 /// Alert texts for devices that just dropped below LOW: once per drop, re-armed when the
@@ -397,9 +443,8 @@ fn main() {
             let handle = app.handle().clone();
             // Give Quit/Refresh a menu before the first (possibly slow) poll finishes.
             update_tray(&handle, vec![]);
-            if load_state(&handle).shown {
-                let _ = open_overlay(&handle);
-            }
+            OVERLAY_ON.store(load_overlay_on(&handle), Ordering::Relaxed);
+            overlay_loop(handle.clone());
             thread::spawn(move || {
                 battery::init_thread();
                 let mut notified = HashSet::new();
@@ -409,7 +454,6 @@ fn main() {
                     // Redrawing writes icon files on Linux and makes some panels flicker; skip it
                     // when nothing changed.
                     if last.as_ref() != Some(&devices) {
-                        update_overlay(&handle, &devices);
                         update_tray(&handle, devices.clone());
                         last = Some(devices.clone());
                     }
@@ -459,16 +503,6 @@ mod id_tests {
             .map(|(id, _)| id)
             .collect();
         assert_eq!(ids, ["dev_Dual_Sense", "dev_Mouse", "dev_Dual_Sense_2"]);
-    }
-
-    #[test]
-    fn parses_overlay_state() {
-        use super::{parse_state, OverlayState};
-        let st = |shown, pos| OverlayState { shown, pos };
-        assert_eq!(parse_state("1 -1920 40"), st(true, Some((-1920, 40))));
-        assert_eq!(parse_state("0  "), st(false, None));
-        assert_eq!(parse_state(""), st(false, None));
-        assert_eq!(parse_state("1 12"), st(true, None));
     }
 
     #[test]
