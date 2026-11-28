@@ -14,7 +14,7 @@ use std::{
 use tauri::{
     image::Image,
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
-    tray::{TrayIcon, TrayIconBuilder},
+    tray::TrayIconBuilder,
     webview::PageLoadEvent,
     AppHandle, LogicalSize, Manager, PhysicalPosition, RunEvent, WebviewUrl, WebviewWindowBuilder,
     WindowEvent,
@@ -89,42 +89,40 @@ fn with_ids(devices: Vec<Device>) -> Vec<(String, Device)> {
     out
 }
 
-fn build_tray(app: &AppHandle, id: &str, tx: &mpsc::Sender<()>) -> tauri::Result<TrayIcon> {
-    let tx = tx.clone();
-    TrayIconBuilder::with_id(id)
-        .on_menu_event(move |app, event| match event.id.as_ref() {
-            "refresh" => {
-                let _ = tx.send(());
+/// Registered once on the app: a tray's own `on_menu_event` gets every menu click, so with one
+/// handler per tray icon a toggle ran once per icon and undid itself.
+fn on_menu(app: &AppHandle, id: &str, tx: &mpsc::Sender<()>) {
+    match id {
+        "refresh" => {
+            let _ = tx.send(());
+        }
+        "autostart" => {
+            let al = app.autolaunch();
+            let _ = if al.is_enabled().unwrap_or(false) {
+                al.disable()
+            } else {
+                al.enable()
+            };
+            #[cfg(target_os = "linux")]
+            fix_autostart_file(app);
+        }
+        "overlay" => {
+            let shown = app
+                .get_webview_window(OVERLAY)
+                .is_some_and(|w| w.is_visible().unwrap_or(false));
+            if shown {
+                hide_overlay(app);
+            } else {
+                let _ = open_overlay(app);
             }
-            "autostart" => {
-                let al = app.autolaunch();
-                let _ = if al.is_enabled().unwrap_or(false) {
-                    al.disable()
-                } else {
-                    al.enable()
-                };
-                #[cfg(target_os = "linux")]
-                fix_autostart_file(app);
-            }
-            "overlay" => {
-                let shown = app
-                    .get_webview_window(OVERLAY)
-                    .is_some_and(|w| w.is_visible().unwrap_or(false));
-                if shown {
-                    hide_overlay(app);
-                } else {
-                    let _ = open_overlay(app);
-                }
-            }
-            "quit" => app.exit(0),
-            _ => {}
-        })
-        .build(app)
+        }
+        "quit" => app.exit(0),
+        _ => {}
+    }
 }
 
 fn show(
     app: &AppHandle,
-    tx: &mpsc::Sender<()>,
     id: &str,
     pct: Option<u8>,
     kind: Option<Kind>,
@@ -133,7 +131,7 @@ fn show(
 ) -> tauri::Result<()> {
     let tray = match app.tray_by_id(id) {
         Some(t) => t,
-        None => build_tray(app, id, tx)?,
+        None => TrayIconBuilder::with_id(id).build(app)?,
     };
     // It may have been hidden when the device went away.
     tray.set_visible(true)?;
@@ -148,19 +146,15 @@ fn show(
 }
 
 /// One tray icon per device with a battery value; an empty battery icon when there is none.
-fn update_tray(app: &AppHandle, tx: &mpsc::Sender<()>, devices: Vec<(String, Device)>) {
-    let (app2, tx) = (app.clone(), tx.clone());
+fn update_tray(app: &AppHandle, devices: Vec<(String, Device)>) {
+    let app2 = app.clone();
     // Tray and menu objects must be created on the main thread.
     let _ = app.run_on_main_thread(move || {
-        let _ = update_tray_main(&app2, &tx, &devices);
+        let _ = update_tray_main(&app2, &devices);
     });
 }
 
-fn update_tray_main(
-    app: &AppHandle,
-    tx: &mpsc::Sender<()>,
-    devices: &[(String, Device)],
-) -> tauri::Result<()> {
+fn update_tray_main(app: &AppHandle, devices: &[(String, Device)]) -> tauri::Result<()> {
     // Devices without a battery value (disconnected, or reporting nothing) get no icon or line.
     let devices: Vec<(&String, &Device, u8)> = devices
         .iter()
@@ -219,7 +213,6 @@ fn update_tray_main(
     if devices.is_empty() {
         show(
             app,
-            tx,
             MAIN,
             None,
             None,
@@ -229,7 +222,7 @@ fn update_tray_main(
         keep.push(MAIN.to_string());
     }
     for (id, d, b) in &devices {
-        show(app, tx, id, Some(*b), d.kind, &label(d, *b), &menu)?;
+        show(app, id, Some(*b), d.kind, &label(d, *b), &menu)?;
         keep.push(id.to_string());
     }
     // Hide icons that were shown last time but not now. Hidden, not removed: Windows remembers
@@ -399,11 +392,11 @@ fn main() {
             MacosLauncher::LaunchAgent,
             None,
         ))
+        .on_menu_event(move |app, event| on_menu(app, event.id.as_ref(), &tx))
         .setup(move |app| {
-            let tx = tx.clone();
             let handle = app.handle().clone();
             // Give Quit/Refresh a menu before the first (possibly slow) poll finishes.
-            update_tray(&handle, &tx, vec![]);
+            update_tray(&handle, vec![]);
             if load_state(&handle).shown {
                 let _ = open_overlay(&handle);
             }
@@ -417,7 +410,7 @@ fn main() {
                     // when nothing changed.
                     if last.as_ref() != Some(&devices) {
                         update_overlay(&handle, &devices);
-                        update_tray(&handle, &tx, devices.clone());
+                        update_tray(&handle, devices.clone());
                         last = Some(devices.clone());
                     }
                     for body in low_alerts(&devices, &mut notified) {
