@@ -129,12 +129,12 @@ mod linux {
 mod win {
     use super::{Device, Kind};
     use windows::{
-        core::{Interface, HSTRING},
+        core::{Interface, GUID, HSTRING},
         Devices::Bluetooth::{
             BluetoothCacheMode, BluetoothDevice, BluetoothLEDevice,
             GenericAttributeProfile::GattCommunicationStatus,
         },
-        Devices::Enumeration::DeviceInformation,
+        Devices::Enumeration::{DeviceInformation, DeviceInformationKind},
         Foundation::IReference,
         Storage::Streams::DataReader,
         Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED},
@@ -143,6 +143,11 @@ mod win {
 
     const BATTERY_PROP: &str = "{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2";
     const CONNECTED_PROP: &str = "System.Devices.Aep.IsConnected";
+    const CONTAINER_PROP: &str = "System.Devices.Aep.ContainerId";
+    const COD_MAJOR: &str = "System.Devices.Aep.Bluetooth.Cod.Major";
+    const COD_MINOR: &str = "System.Devices.Aep.Bluetooth.Cod.Minor";
+    const LE_CATEGORY: &str = "System.Devices.Aep.Bluetooth.Le.Appearance.Category";
+    const LE_SUBCATEGORY: &str = "System.Devices.Aep.Bluetooth.Le.Appearance.Subcategory";
 
     /// Call once at the start of every thread that uses WinRT.
     pub fn init_thread() {
@@ -166,8 +171,16 @@ mod win {
         let Ok(selector) = selector else {
             return vec![];
         };
-        let props: IIterable<HSTRING> =
-            vec![HSTRING::from(BATTERY_PROP), HSTRING::from(CONNECTED_PROP)].into();
+        let keys = [
+            BATTERY_PROP,
+            CONNECTED_PROP,
+            CONTAINER_PROP,
+            COD_MAJOR,
+            COD_MINOR,
+            LE_CATEGORY,
+            LE_SUBCATEGORY,
+        ];
+        let props: IIterable<HSTRING> = keys.map(HSTRING::from).to_vec().into();
         let found =
             DeviceInformation::FindAllAsyncAqsFilterAndAdditionalProperties(&selector, &props)
                 .and_then(|op| op.get());
@@ -186,17 +199,78 @@ mod win {
                     .and_then(|o| o.cast::<IReference<bool>>().ok())
                     .and_then(|r| r.Value().ok())
                     .unwrap_or(false);
+                let u16_prop = |key: &str| {
+                    get(key)
+                        .and_then(|o| o.cast::<IReference<u16>>().ok())
+                        .and_then(|r| r.Value().ok())
+                };
+                // Classic headsets report battery on a service sub-device (Hands-Free), not here.
+                if battery.is_none() && connected {
+                    battery = get(CONTAINER_PROP)
+                        .and_then(|o| o.cast::<IReference<GUID>>().ok())
+                        .and_then(|r| r.Value().ok())
+                        .and_then(|c| container_battery(&c));
+                }
                 if battery.is_none() && le && connected {
                     battery = info.Id().ok().and_then(gatt_battery_timeout);
                 }
+                let kind = if le {
+                    le_kind(u16_prop(LE_CATEGORY), u16_prop(LE_SUBCATEGORY))
+                } else {
+                    cod_kind(u16_prop(COD_MAJOR), u16_prop(COD_MINOR))
+                };
                 Device {
-                    kind: Kind::from_name(&name),
+                    kind: kind.or_else(|| Kind::from_name(&name)),
                     name,
                     battery,
                     connected,
                 }
             })
             .collect()
+    }
+
+    /// Battery property on any PnP device node in the same container (e.g. "ULT WEAR Hands-Free AG").
+    fn container_battery(container: &GUID) -> Option<u8> {
+        let aqs = HSTRING::from(format!("System.Devices.ContainerId:=\"{{{container:?}}}\""));
+        let props: IIterable<HSTRING> = vec![HSTRING::from(BATTERY_PROP)].into();
+        let found = DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(
+            &aqs,
+            &props,
+            DeviceInformationKind::Device,
+        )
+        .and_then(|op| op.get())
+        .ok()?;
+        found.into_iter().find_map(|info| {
+            info.Properties()
+                .ok()?
+                .Lookup(&HSTRING::from(BATTERY_PROP))
+                .ok()?
+                .cast::<IReference<u8>>()
+                .ok()?
+                .Value()
+                .ok()
+        })
+    }
+
+    /// Classic Class of Device: major 4 = audio/video; major 5 = peripheral, where minor bits 4-5
+    /// are 1 = keyboard, 2 = pointing device.
+    fn cod_kind(major: Option<u16>, minor: Option<u16>) -> Option<Kind> {
+        match (major?, minor.unwrap_or(0) >> 4 & 3) {
+            (4, _) => Some(Kind::Headset),
+            (5, 1) => Some(Kind::Keyboard),
+            (5, 2) => Some(Kind::Mouse),
+            _ => None,
+        }
+    }
+
+    /// LE appearance: category 15 = HID (sub 1 keyboard, 2 mouse); 33 audio sink, 37 wearable audio.
+    fn le_kind(category: Option<u16>, sub: Option<u16>) -> Option<Kind> {
+        match (category?, sub.unwrap_or(0)) {
+            (15, 1) => Some(Kind::Keyboard),
+            (15, 2) => Some(Kind::Mouse),
+            (33 | 37, _) => Some(Kind::Headset),
+            _ => None,
+        }
     }
 
     /// A silent device would block `.get()` forever, so read on a side thread and give up after 10 s.
