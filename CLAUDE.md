@@ -11,7 +11,7 @@ Windows system-tray app (Rust + Tauri v2) that shows the battery level of paired
 ## Architecture
 - Tray-only: no windows (`"windows": []` in `src-tauri/tauri.conf.json`). The app must keep running with zero windows.
 - `src-tauri/src/main.rs`: tray icon, menu, polling thread (every 60 s, plus a "Refresh now" menu item), low-battery notifications (< 15%, same as the red icon).
-- `src-tauri/src/battery.rs`: reads devices into `Device { name, battery: Option<u8>, connected }`.
+- `src-tauri/src/battery.rs`: reads devices into `Device { name, battery: Option<u8>, connected, kind: Option<Kind> }`.
 - `src-tauri/src/icon.rs`: draws the 32x32 RGBA tray icon, a copy of the Windows 11 battery icon (outline + fill: green > 60%, yellow 15-60%, red < 15%) under a top row with the keyboard/mouse/headset pictogram (left, when known) and the % number (right).
 - Autostart: tray checkbox "Start with system" via `tauri-plugin-autostart` (untested on both OSes).
 - `src/index.html`: placeholder frontend, required by Tauri but unused.
@@ -22,7 +22,7 @@ Windows system-tray app (Rust + Tauri v2) that shows the battery level of paired
 - Classic devices (e.g. headsets) often have that property only on a service sub-device (Hands-Free AG): if missing, look it up on `DeviceInformationKind::Device` nodes with the same `System.Devices.ContainerId`. Checked on a Sony ULT WEAR.
 - Device type comes from `Cod.Major/Minor` (classic) or `Le.Appearance.Category/Subcategory` (BLE), falling back to the name.
 - For BLE devices without that property, fall back to GATT Battery Service `0000180F` / characteristic `00002A19`.
-- Devices that report nothing show as "n/a". That is expected, not a bug.
+- Devices that report nothing (or are disconnected) get no icon and no menu line. That is expected, not a bug.
 - Call `RoInitialize(RO_INIT_MULTITHREADED)` at the start of the worker thread.
 
 ## Conventions
@@ -32,8 +32,8 @@ Windows system-tray app (Rust + Tauri v2) that shows the battery level of paired
 - The user is Leo; keep explanations short and say plainly when something is untested.
 
 ## Status
-First version written. `cargo check`/`clippy --target x86_64-pc-windows-msvc` and `cargo fmt` are clean; the icon pixel/colour test passes (run standalone).
-**Untested:** everything Windows-specific (device enumeration, battery property, GATT fallback, tray, notifications), the NSIS installer and the CI workflow. On Linux the BlueZ backend (zbus) lists real paired devices: checked once on this machine (found a disconnected MX Master 3S, so no battery value); a connected device with `Battery1` is untested. `cargo clippy`/`cargo test` pass on the Linux host. Non-Windows, non-Linux targets get the demo stub.
+Runs on Windows 11 (also developed there now: `cargo clippy`/`cargo test` work natively, and `npx tauri build --no-bundle` builds the exe). Checked with real devices: Sony ULT WEAR (battery via container), Corsair K65 PLUS, DualSense; device type, one icon per device, "Start with system" registry entry.
+**Untested:** the low-battery notification, autostart after a real login, the GATT fallback, the NSIS installer (CI artifact is a Defender false positive, unsigned), and icons coming back next to the clock after a reconnect. On Linux the BlueZ backend (zbus) lists real paired devices: checked once on this machine (found a disconnected MX Master 3S, so no battery value); a connected device with `Battery1` is untested. `cargo clippy`/`cargo test` pass on the Linux host. Non-Windows, non-Linux targets get the demo stub.
 Local check on Linux needs an `llvm-rc` on PATH (tauri-winres); a no-op stub is enough because `cargo check` never links.
-Known limits: GATT reads time out after 10 s (the stuck thread is leaked); dual-mode devices are deduped by Windows container ID (one physical device); devices with the same name get separate icons (`_2`, `_3` suffix). Tray icons are hidden, never removed, so Windows keeps their "always show" setting while the app runs.
-Next: run the CI artifact on Windows and fix what real devices show.
+Known limits: GATT reads time out after 10 s (the stuck thread is leaked); dual-mode devices are deduped by Windows container ID (one physical device); devices with the same name get separate ids (`_2`, `_3` suffix) for their icon and low-battery alert. Tray icons are hidden, never removed, so Windows keeps their "always show" setting while the app runs.
+Next: confirm the untested items above on Windows.

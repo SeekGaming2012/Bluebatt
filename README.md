@@ -2,21 +2,23 @@
 
 Windows system-tray app that shows the battery level of your Bluetooth devices.
 
-## Goals
-- One tray icon showing the lowest battery, or a pinned device's level.
-- Tray menu or flyout listing every paired device with its battery %.
-- Low-battery notification (default 20%) and refresh on connect or disconnect.
+## What it does
+- One tray icon per connected device that reports a battery level: a Windows 11 style battery (green above 60%, yellow 15-60%, red below 15%) with a keyboard, mouse or headset pictogram and the percentage above it.
+- The tray menu lists those devices with their battery %, plus "Start with system", "Refresh now" and "Quit".
+- A notification when a device drops below 15%.
+- Checks every 60 seconds (Linux: every 10 seconds), or right away with "Refresh now".
+- Devices that are disconnected or report no battery level are not shown.
 
 ## Stack
 Rust + Tauri (tray-only, no main window).
 
 ## How battery levels are read
-- BLE devices: GATT Battery Service (0x180F) / Battery Level (0x2A19), via the `windows` crate (WinRT `Windows.Devices.Bluetooth`).
-- Classic Bluetooth (HFP) devices: the Windows device property `{104EA319-6EE2-4701-BD47-8DDBF425BBE5}, 2`, via SetupAPI / PnP.
-- Some devices report nothing. Plan to show "n/a" for those.
+- All devices: the Windows device property `{104EA319-6EE2-4701-BD47-8DDBF425BBE5}, 2`, read through WinRT `DeviceInformation` (the `windows` crate). Headsets often have it only on a sub-device (Hands-Free), which is found by the device's container ID.
+- BLE devices without that property: GATT Battery Service (0x180F) / Battery Level (0x2A19).
+- Some devices report nothing; those get no icon.
 
 ## Setup (run on Windows)
-Prerequisites: Rust (rustup), Node.js 20, WebView2, and the "Desktop development with C++" workload from Visual Studio Build Tools (Rust on Windows needs the MSVC linker).
+Prerequisites: Rust (rustup), Node.js 24, WebView2, and the "Desktop development with C++" workload from Visual Studio Build Tools (Rust on Windows needs the MSVC linker).
 ```
 npm install
 npx tauri dev
@@ -52,4 +54,5 @@ That path is Tauri's default per-user install location and is untested. If it is
 Tray menu > "Start with system" (checkbox, off by default). Windows: adds a Run registry entry for the current user. Linux: writes a `~/.config/autostart` entry. Untick to remove it. Enabling it from `npx tauri dev` registers the dev binary, so enable it from the installed app.
 
 ## Status
-First version written, type-checked for Windows from Linux only. Nothing has been run on Windows yet: device reading, tray, notifications and the installer are untested.
+Runs on Windows 11: checked with a Sony ULT WEAR headset, a Corsair K65 PLUS keyboard and a DualSense controller (battery, device type, one icon each). "Start with system" registers correctly.
+Untested: the low-battery notification, autostart after a real login, the GATT fallback with a real device, and the NSIS installer (the CI build is flagged by Windows Defender as a false positive because it is unsigned; building locally with `npx tauri build --no-bundle` works).
