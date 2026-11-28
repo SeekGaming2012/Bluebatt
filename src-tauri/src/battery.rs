@@ -63,14 +63,26 @@ mod linux {
     use super::{Device, Kind};
     use zbus::{blocking::fdo::ObjectManagerProxy, blocking::Connection, zvariant::OwnedValue};
 
+    /// One system-bus connection for the whole run; dropped and reopened after any error.
+    static CONN: std::sync::Mutex<Option<Connection>> = std::sync::Mutex::new(None);
+
     /// Returns an empty list when BlueZ or the system bus is unavailable.
     pub fn read_devices() -> Vec<Device> {
-        try_read().unwrap_or_default()
+        let mut conn = CONN.lock().unwrap();
+        if conn.is_none() {
+            *conn = Connection::system().ok();
+        }
+        match conn.as_ref().map(try_read) {
+            Some(Ok(devices)) => devices,
+            _ => {
+                *conn = None;
+                vec![]
+            }
+        }
     }
 
-    fn try_read() -> zbus::Result<Vec<Device>> {
-        let conn = Connection::system()?;
-        let objects = ObjectManagerProxy::builder(&conn)
+    fn try_read(conn: &Connection) -> zbus::Result<Vec<Device>> {
+        let objects = ObjectManagerProxy::builder(conn)
             .destination("org.bluez")?
             .path("/")?
             .build()?
@@ -164,7 +176,10 @@ mod win {
             BluetoothLEDevice::GetDeviceSelectorFromPairingState(true),
             true,
         ));
-        dedupe(all)
+        let mut out = dedupe(all);
+        // Windows does not promise a stable order; ids and redraws depend on it.
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        out
     }
 
     /// A dual-mode device is listed once as classic and once as LE, with the same container
@@ -292,12 +307,24 @@ mod win {
     }
 
     /// A silent device would block `.get()` forever, so read on a side thread and give up after 10 s.
-    /// shortcut: a timed-out thread is leaked until the device answers, fine for a 60 s poll.
+    /// A timed-out thread stays until the device answers; while it does, that device is skipped,
+    /// so there is at most one stuck thread per device.
     fn gatt_battery_timeout(id: HSTRING) -> Option<u8> {
+        static PENDING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        let key = id.to_string();
+        {
+            let mut pending = PENDING.lock().unwrap();
+            if pending.contains(&key) {
+                return None;
+            }
+            pending.push(key.clone());
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             init_thread();
-            let _ = tx.send(gatt_battery(&id));
+            let battery = gatt_battery(&id);
+            PENDING.lock().unwrap().retain(|k| *k != key);
+            let _ = tx.send(battery);
         });
         rx.recv_timeout(std::time::Duration::from_secs(10))
             .ok()

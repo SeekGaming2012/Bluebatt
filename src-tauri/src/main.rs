@@ -370,18 +370,15 @@ fn update_overlay(app: &AppHandle, devices: &[(String, Device)]) {
     }
 }
 
-/// Notifies once when a device drops below LOW; re-arms when it recovers.
-fn notify_low(app: &AppHandle, devices: &[(String, Device)], notified: &mut HashSet<String>) {
+/// Alert texts for devices that just dropped below LOW: once per drop, re-armed when the
+/// device is back at LOW or above.
+fn low_alerts(devices: &[(String, Device)], notified: &mut HashSet<String>) -> Vec<String> {
+    let mut out = Vec::new();
     for (id, d) in devices {
         match d.battery {
             Some(b) if b < LOW => {
                 if notified.insert(id.clone()) {
-                    let _ = app
-                        .notification()
-                        .builder()
-                        .title("Low battery")
-                        .body(format!("{} is at {b}%", d.name))
-                        .show();
+                    out.push(format!("{} is at {b}%", d.name));
                 }
             }
             Some(_) => {
@@ -390,6 +387,7 @@ fn notify_low(app: &AppHandle, devices: &[(String, Device)], notified: &mut Hash
             None => {}
         }
     }
+    out
 }
 
 fn main() {
@@ -422,7 +420,14 @@ fn main() {
                         update_tray(&handle, &tx, devices.clone());
                         last = Some(devices.clone());
                     }
-                    notify_low(&handle, &devices, &mut notified);
+                    for body in low_alerts(&devices, &mut notified) {
+                        let _ = handle
+                            .notification()
+                            .builder()
+                            .title("Low battery")
+                            .body(body)
+                            .show();
+                    }
                     // Wakes early on "Refresh now"; a closed channel just means we sleep the full interval.
                     if let Err(mpsc::RecvTimeoutError::Disconnected) = rx.recv_timeout(POLL) {
                         thread::sleep(POLL);
@@ -435,9 +440,6 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("failed to build Bluebatt")
         .run(|_, event| {
-            if let RunEvent::Exit = event {
-                eprintln!("bluebatt: exiting normally");
-            }
             // Tray app: keep running with no (visible) window unless Quit asked for an exit code.
             if let RunEvent::ExitRequested { api, code, .. } = event {
                 if code.is_none() {
@@ -474,6 +476,27 @@ mod id_tests {
         assert_eq!(parse_state("0  "), st(false, None));
         assert_eq!(parse_state(""), st(false, None));
         assert_eq!(parse_state("1 12"), st(true, None));
+    }
+
+    #[test]
+    fn low_alert_once_per_drop() {
+        use super::low_alerts;
+        let mut notified = Default::default();
+        let mut at = |battery| {
+            let d = Device {
+                name: "Pad".into(),
+                battery,
+                connected: true,
+                kind: None,
+            };
+            low_alerts(&[("dev_Pad".into(), d)], &mut notified).len()
+        };
+        assert_eq!(at(Some(14)), 1);
+        assert_eq!(at(Some(14)), 0); // already told
+        assert_eq!(at(None), 0); // no value for a while: changes nothing
+        assert_eq!(at(Some(10)), 0);
+        assert_eq!(at(Some(15)), 0); // recovered: re-arms
+        assert_eq!(at(Some(14)), 1);
     }
 }
 
