@@ -35,5 +35,5 @@ Windows system-tray app (Rust + Tauri v2) that shows the battery level of paired
 First version written. `cargo check`/`clippy --target x86_64-pc-windows-msvc` and `cargo fmt` are clean; the icon pixel/colour test passes (run standalone).
 **Untested:** everything Windows-specific (device enumeration, battery property, GATT fallback, tray, notifications), the NSIS installer and the CI workflow. On Linux the BlueZ backend (zbus) lists real paired devices: checked once on this machine (found a disconnected MX Master 3S, so no battery value); a connected device with `Battery1` is untested. `cargo clippy`/`cargo test` pass on the Linux host. Non-Windows, non-Linux targets get the demo stub.
 Local check on Linux needs an `llvm-rc` on PATH (tauri-winres); a no-op stub is enough because `cargo check` never links.
-Known limits: GATT reads time out after 10 s (the stuck thread is leaked); dual-mode devices are deduped by name.
+Known limits: GATT reads time out after 10 s (the stuck thread is leaked); dual-mode devices are deduped by Windows container ID (one physical device); devices with the same name get separate icons (`_2`, `_3` suffix). Tray icons are hidden, never removed, so Windows keeps their "always show" setting while the app runs.
 Next: run the CI artifact on Windows and fix what real devices show.
