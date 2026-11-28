@@ -1,5 +1,5 @@
 //! Draws the 32x32 RGBA tray icon: a coloured square with the battery % in a 3x5 pixel font,
-//! optionally under a small device pictogram.
+//! optionally under a small device pictogram and inside a battery outline.
 
 use crate::battery::Kind;
 
@@ -46,19 +46,50 @@ fn color(percent: Option<u8>) -> [u8; 4] {
     }
 }
 
-fn fill(px: &mut [u8], x: usize, y: usize, scale: usize) {
+fn fill(px: &mut [u8], x: usize, y: usize, scale: usize, c: [u8; 4]) {
     for dy in 0..scale {
         for dx in 0..scale {
             let o = ((y + dy) * SIZE + x + dx) * 4;
-            px[o..o + 4].copy_from_slice(&[255, 255, 255, 255]);
+            px[o..o + 4].copy_from_slice(&c);
         }
     }
 }
 
-/// Returns SIZE*SIZE*4 RGBA bytes. `None` draws a grey "?". With a `kind` the top half holds
-/// a pictogram and the bottom half the number; without one the number fills the square.
+const WHITE: [u8; 4] = [255, 255, 255, 255];
+
+fn darken(c: [u8; 4]) -> [u8; 4] {
+    let d = |v: u8| (v as u16 * 2 / 5) as u8;
+    [d(c[0]), d(c[1]), d(c[2]), 255]
+}
+
+/// Battery outline (white) on a 16x16 logical grid, filled left to right up to `percent`.
+/// Body x 1..=13, y 7..=15, nub at x 14; the inside is 11x7 logical px.
+fn battery(px: &mut [u8], u: usize, percent: Option<u8>, bg: [u8; 4]) {
+    let lit = percent.map_or(0, |p| (p.min(100) as usize * 11 + 50) / 100);
+    for y in 7..=15 {
+        for x in 1..=13 {
+            let edge = x == 1 || x == 13 || y == 7 || y == 15;
+            let c = if edge {
+                WHITE
+            } else if x - 2 < lit {
+                bg
+            } else {
+                darken(bg)
+            };
+            fill(px, x * u, y * u, u, c);
+        }
+    }
+    for y in 10..=12 {
+        fill(px, 14 * u, y * u, u, WHITE);
+    }
+}
+
+/// Returns SIZE*SIZE*4 RGBA bytes. `None` draws a grey "?". With a `kind` the square holds a
+/// pictogram on top and a battery below with the number inside it; without one the number
+/// fills the square.
 pub fn render(percent: Option<u8>, kind: Option<Kind>) -> Vec<u8> {
-    let mut px: Vec<u8> = color(percent).repeat(SIZE * SIZE);
+    let bg = color(percent);
+    let mut px: Vec<u8> = bg.repeat(SIZE * SIZE);
     let glyphs: Vec<usize> = match percent {
         Some(p) => p
             .min(100)
@@ -69,8 +100,8 @@ pub fn render(percent: Option<u8>, kind: Option<Kind>) -> Vec<u8> {
         None => vec![10],
     };
     let n = glyphs.len();
-    // With a pictogram, 1 logical px of the 16x16 grid = `u` real px: pictogram on rows 2..7,
-    // number on rows 9..14, so a 2x downscale keeps whole pixels.
+    // With a pictogram, 1 logical px of the 16x16 grid = `u` real px, so a 2x downscale
+    // keeps whole pixels. Pictogram on rows 1..=5, battery on rows 7..=15, number on 9..=13.
     let u = SIZE / 16;
     let scale = if kind.is_some() {
         u
@@ -79,15 +110,10 @@ pub fn render(percent: Option<u8>, kind: Option<Kind>) -> Vec<u8> {
     };
     let (w, h) = ((4 * n - 1) * scale, 5 * scale);
     // Centre on whole logical pixels (round the margin down) so a 2x downscale stays sharp.
-    let x0 = if kind.is_some() {
-        (16 - (4 * n - 1)) / 2 * u
+    let (x0, y0) = if kind.is_some() {
+        ((2 + (11 - (4 * n - 1)) / 2) * u, 9 * u)
     } else {
-        ((SIZE - w) / 2) & !1
-    };
-    let y0 = if kind.is_some() {
-        9 * u
-    } else {
-        ((SIZE - h) / 2) & !1
+        (((SIZE - w) / 2) & !1, ((SIZE - h) / 2) & !1)
     };
     if let Some(k) = kind {
         let rows = glyph(k);
@@ -95,16 +121,23 @@ pub fn render(percent: Option<u8>, kind: Option<Kind>) -> Vec<u8> {
         for (r, row) in rows.iter().enumerate() {
             for (c, ch) in row.bytes().enumerate() {
                 if ch == b'#' {
-                    fill(&mut px, gx + c * u, (2 + r) * u, u);
+                    fill(&mut px, gx + c * u, (1 + r) * u, u, WHITE);
                 }
             }
         }
+        battery(&mut px, u, percent, bg);
     }
     for (i, &g) in glyphs.iter().enumerate() {
         for (row, bits) in FONT[g].iter().enumerate() {
             for col in 0..3 {
                 if bits >> (2 - col) & 1 == 1 {
-                    fill(&mut px, x0 + (i * 4 + col) * scale, y0 + row * scale, scale);
+                    fill(
+                        &mut px,
+                        x0 + (i * 4 + col) * scale,
+                        y0 + row * scale,
+                        scale,
+                        WHITE,
+                    );
                 }
             }
         }
