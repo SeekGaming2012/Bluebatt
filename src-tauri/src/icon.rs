@@ -1,145 +1,158 @@
-//! Draws the 32x32 RGBA tray icon: a coloured square with the battery % in a 3x5 pixel font,
-//! optionally under a small device pictogram and inside a battery outline.
+//! Draws the 32x32 RGBA tray icon on a transparent background as a copy of Windows 11's own
+//! battery icon: a rounded outline with a nub on the right and, inside it after a small gap, a
+//! rounded bar filled up to the percentage. Green above 60%, yellow
+//! at 15-60%, red below 15%. Above it a top
+//! row with a keyboard, mouse or headset pictogram (when the type is known) on the left and the
+//! percentage on the right, so several icons can be told apart.
 
 use crate::battery::Kind;
 
 pub const SIZE: usize = 32;
 
-/// Pictograms drawn in the top half, one string per row ('#' = white). All are 5 rows tall.
-/// With a pictogram the layout is a 16x16 logical grid drawn at 2x, so it also survives
-/// being scaled down to 16x16.
+const WHITE: [u8; 3] = [255, 255, 255];
+const GREEN: [u8; 3] = [76, 194, 80];
+const YELLOW: [u8; 3] = [255, 196, 0];
+const RED: [u8; 3] = [232, 52, 52];
+
+type Rect = (f32, f32, f32, f32);
+
+/// Shapes for the plain (vertically centred) layout; with a pictogram they move down `SHIFT` px.
+/// Body outline: outer box (inclusive pixel bounds), corner radius and stroke width.
+const BODY: Rect = (2.0, 9.0, 27.0, 22.0);
+const BODY_R: f32 = 4.0;
+const STROKE: f32 = 2.0;
+/// Nub on the right, separated from the body by one pixel.
+const NUB: Rect = (29.0, 13.0, 30.0, 18.0);
+/// Fill area at 100%: stroke + 2 px gap inside the body.
+const FILL: Rect = (6.0, 13.0, 23.0, 18.0);
+const SHIFT: f32 = 7.0;
+
+/// Pictograms, one string per row ('#' = one 2x2 block). All are 5x5 so "100" still fits
+/// next to them on the 16-block-wide top row.
 fn glyph(kind: Kind) -> &'static [&'static str] {
     match kind {
-        Kind::Keyboard => &[
-            "#.#.#.#.#.#",
-            "...........",
-            ".#.#.#.#.#.",
-            "...........",
-            "..#######..",
-        ],
+        Kind::Keyboard => &["#.#.#", ".....", ".#.#.", ".....", "#####"],
         Kind::Mouse => &["##.##", "#...#", "#...#", "#...#", ".###."],
-        Kind::Headset => &[".#####.", "#.....#", "#.....#", "##...##", "##...##"],
+        Kind::Headset => &[".###.", "#...#", "#...#", "##.##", "##.##"],
     }
 }
 
-/// 3x5 glyphs, one row per entry, bit 2 = leftmost pixel. Index 10 is "?".
-const FONT: [[u8; 5]; 11] = [
-    [0b111, 0b101, 0b101, 0b101, 0b111], // 0
-    [0b010, 0b110, 0b010, 0b010, 0b111], // 1
-    [0b111, 0b001, 0b111, 0b100, 0b111], // 2
-    [0b111, 0b001, 0b111, 0b001, 0b111], // 3
-    [0b101, 0b101, 0b111, 0b001, 0b001], // 4
-    [0b111, 0b100, 0b111, 0b001, 0b111], // 5
-    [0b111, 0b100, 0b111, 0b101, 0b111], // 6
-    [0b111, 0b001, 0b001, 0b001, 0b001], // 7
-    [0b111, 0b101, 0b111, 0b101, 0b111], // 8
-    [0b111, 0b101, 0b111, 0b001, 0b111], // 9
-    [0b111, 0b001, 0b011, 0b000, 0b010], // ?
-];
-
-fn color(percent: Option<u8>) -> [u8; 4] {
-    match percent {
-        Some(p) if p > 40 => [46, 160, 67, 255],
-        Some(p) if p > 20 => [230, 140, 20, 255],
-        Some(_) => [210, 40, 40, 255],
-        None => [128, 128, 128, 255],
+/// 3x5 digits ("1" is 2 wide so "100" fits in 10 blocks).
+fn digit(d: u8) -> &'static [&'static str] {
+    match d {
+        0 => &["###", "#.#", "#.#", "#.#", "###"],
+        1 => &[".#", "##", ".#", ".#", ".#"],
+        2 => &["###", "..#", "###", "#..", "###"],
+        3 => &["###", "..#", "###", "..#", "###"],
+        4 => &["#.#", "#.#", "###", "..#", "..#"],
+        5 => &["###", "#..", "###", "..#", "###"],
+        6 => &["###", "#..", "###", "#.#", "###"],
+        7 => &["###", "..#", "..#", "..#", "..#"],
+        8 => &["###", "#.#", "###", "#.#", "###"],
+        _ => &["###", "#.#", "###", "..#", "###"],
     }
 }
 
-fn fill(px: &mut [u8], x: usize, y: usize, scale: usize, c: [u8; 4]) {
-    for dy in 0..scale {
-        for dx in 0..scale {
-            let o = ((y + dy) * SIZE + x + dx) * 4;
-            px[o..o + 4].copy_from_slice(&c);
+/// Draws a block pattern with its top-left block at (bx, by), in 2x2-pixel blocks.
+fn blit(px: &mut [u8], rows: &[&str], bx: usize, by: usize) {
+    for (r, row) in rows.iter().enumerate() {
+        for (c, _) in row.bytes().enumerate().filter(|&(_, ch)| ch == b'#') {
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let (x, y) = ((bx + c) * 2 + dx, (by + r) * 2 + dy);
+                let o = (y * SIZE + x) * 4;
+                px[o..o + 4].copy_from_slice(&[255, 255, 255, 255]);
+            }
         }
     }
 }
 
-const WHITE: [u8; 4] = [255, 255, 255, 255];
-
-fn darken(c: [u8; 4]) -> [u8; 4] {
-    let d = |v: u8| (v as u16 * 2 / 5) as u8;
-    [d(c[0]), d(c[1]), d(c[2]), 255]
+fn down((x0, y0, x1, y1): Rect, dy: f32) -> Rect {
+    (x0, y0 + dy, x1, y1 + dy)
 }
 
-/// Battery outline (white) on a 16x16 logical grid, filled left to right up to `percent`.
-/// Body x 1..=13, y 7..=15, nub at x 14; the inside is 11x7 logical px.
-fn battery(px: &mut [u8], u: usize, percent: Option<u8>, bg: [u8; 4]) {
-    let lit = percent.map_or(0, |p| (p.min(100) as usize * 11 + 50) / 100);
-    for y in 7..=15 {
-        for x in 1..=13 {
-            let edge = x == 1 || x == 13 || y == 7 || y == 15;
-            let c = if edge {
-                WHITE
-            } else if x - 2 < lit {
-                bg
-            } else {
-                darken(bg)
-            };
-            fill(px, x * u, y * u, u, c);
-        }
+/// Is the point inside the rounded rectangle covering pixels x0..=x1, y0..=y1?
+fn in_rrect(px: f32, py: f32, (x0, y0, x1, y1): Rect, r: f32) -> bool {
+    let (x1, y1) = (x1 + 1.0, y1 + 1.0);
+    if px < x0 || px > x1 || py < y0 || py > y1 {
+        return false;
     }
-    for y in 10..=12 {
-        fill(px, 14 * u, y * u, u, WHITE);
-    }
+    let dx = (x0 + r - px).max(px - (x1 - r)).max(0.0);
+    let dy = (y0 + r - py).max(py - (y1 - r)).max(0.0);
+    dx * dx + dy * dy <= r * r
 }
 
-/// Returns SIZE*SIZE*4 RGBA bytes. `None` draws a grey "?". With a `kind` the square holds a
-/// pictogram on top and a battery below with the number inside it; without one the number
-/// fills the square.
+/// Returns SIZE*SIZE*4 RGBA bytes. A `None` percent draws an empty battery.
+/// Top row: pictogram on the left, percentage on the right; battery underneath.
 pub fn render(percent: Option<u8>, kind: Option<Kind>) -> Vec<u8> {
-    let bg = color(percent);
-    let mut px: Vec<u8> = bg.repeat(SIZE * SIZE);
-    let glyphs: Vec<usize> = match percent {
-        Some(p) => p
+    let top_row = kind.is_some() || percent.is_some();
+    let dy = if top_row { SHIFT } else { 0.0 };
+    let (body, nub) = (down(BODY, dy), down(NUB, dy));
+    let inner = (
+        body.0 + STROKE,
+        body.1 + STROKE,
+        body.2 - STROKE,
+        body.3 - STROKE,
+    );
+    let fill_w = percent.map_or(0.0, |p| {
+        ((FILL.2 - FILL.0 + 1.0) * p.min(100) as f32 / 100.0).round()
+    });
+    let fill = down((FILL.0, FILL.1, FILL.0 + fill_w - 1.0, FILL.3), dy);
+    let fill_r = (fill_w / 2.0).min(1.5);
+    let fill_color = match percent {
+        Some(p) if p > 60 => GREEN,
+        Some(p) if p >= 15 => YELLOW,
+        _ => RED,
+    };
+
+    // 4x4 supersampling per pixel for smooth corners.
+    const SS: usize = 4;
+    let mut px = vec![0u8; SIZE * SIZE * 4];
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let (mut outline, mut filled) = (0, 0);
+            for sy in 0..SS {
+                for sx in 0..SS {
+                    let fx = x as f32 + (sx as f32 + 0.5) / SS as f32;
+                    let fy = y as f32 + (sy as f32 + 0.5) / SS as f32;
+                    let ring =
+                        in_rrect(fx, fy, body, BODY_R) && !in_rrect(fx, fy, inner, BODY_R - STROKE);
+                    if ring || in_rrect(fx, fy, nub, 1.0) {
+                        outline += 1;
+                    } else if fill_w > 0.0 && in_rrect(fx, fy, fill, fill_r) {
+                        filled += 1;
+                    }
+                }
+            }
+            let n = outline + filled;
+            if n > 0 {
+                let c = if filled > outline { fill_color } else { WHITE };
+                let o = (y * SIZE + x) * 4;
+                px[o..o + 3].copy_from_slice(&c);
+                px[o + 3] = (n * 255 / (SS * SS)) as u8;
+            }
+        }
+    }
+
+    if let Some(k) = kind {
+        blit(&mut px, glyph(k), 0, 1);
+    }
+    if let Some(p) = percent {
+        let digits: Vec<&[&str]> = p
             .min(100)
             .to_string()
             .bytes()
-            .map(|b| (b - b'0') as usize)
-            .collect(),
-        None => vec![10],
-    };
-    let n = glyphs.len();
-    // With a pictogram, 1 logical px of the 16x16 grid = `u` real px, so a 2x downscale
-    // keeps whole pixels. Pictogram on rows 1..=5, battery on rows 7..=15, number on 9..=13.
-    let u = SIZE / 16;
-    let scale = if kind.is_some() {
-        u
-    } else {
-        ((SIZE - 2) / (4 * n - 1)).min(6)
-    };
-    let (w, h) = ((4 * n - 1) * scale, 5 * scale);
-    // Centre on whole logical pixels (round the margin down) so a 2x downscale stays sharp.
-    let (x0, y0) = if kind.is_some() {
-        ((2 + (11 - (4 * n - 1)) / 2) * u, 9 * u)
-    } else {
-        (((SIZE - w) / 2) & !1, ((SIZE - h) / 2) & !1)
-    };
-    if let Some(k) = kind {
-        let rows = glyph(k);
-        let gx = (16 - rows[0].len()) / 2 * u;
-        for (r, row) in rows.iter().enumerate() {
-            for (c, ch) in row.bytes().enumerate() {
-                if ch == b'#' {
-                    fill(&mut px, gx + c * u, (1 + r) * u, u, WHITE);
-                }
-            }
-        }
-        battery(&mut px, u, percent, bg);
-    }
-    for (i, &g) in glyphs.iter().enumerate() {
-        for (row, bits) in FONT[g].iter().enumerate() {
-            for col in 0..3 {
-                if bits >> (2 - col) & 1 == 1 {
-                    fill(
-                        &mut px,
-                        x0 + (i * 4 + col) * scale,
-                        y0 + row * scale,
-                        scale,
-                        WHITE,
-                    );
-                }
-            }
+            .map(|b| digit(b - b'0'))
+            .collect();
+        let width = digits.iter().map(|d| d[0].len() + 1).sum::<usize>() - 1;
+        // Right-aligned with a pictogram, centred without one.
+        let mut x = if kind.is_some() {
+            16 - width
+        } else {
+            (16 - width) / 2
+        };
+        for d in digits {
+            blit(&mut px, d, x, 1);
+            x += d[0].len() + 1;
         }
     }
     px
@@ -149,34 +162,60 @@ pub fn render(percent: Option<u8>, kind: Option<Kind>) -> Vec<u8> {
 mod tests {
     use super::*;
 
+    const W: [u8; 4] = [255, 255, 255, 255];
+    const CLEAR: [u8; 4] = [0, 0, 0, 0];
+
+    fn pixel(px: &[u8], x: usize, y: usize) -> &[u8] {
+        &px[(y * SIZE + x) * 4..][..4]
+    }
+
     #[test]
-    fn renders_all_widths_in_bounds() {
+    fn fills_to_the_percentage_in_the_right_colour() {
         for p in [
             None,
             Some(0),
             Some(7),
             Some(20),
             Some(21),
-            Some(40),
-            Some(41),
             Some(99),
             Some(100),
         ] {
             assert_eq!(render(p, None).len(), SIZE * SIZE * 4);
         }
-        assert_eq!(&render(Some(20), None)[..4], &[210, 40, 40, 255]);
-        assert_eq!(&render(Some(21), None)[..4], &[230, 140, 20, 255]);
-        assert_eq!(&render(Some(41), None)[..4], &[46, 160, 67, 255]);
+        // With a number the battery sits SHIFT (7) px lower: fill rows 20..=25.
+        let at = |p| render(Some(p), None);
+        assert_eq!(pixel(&at(50), 0, 31), &CLEAR);
+        assert_eq!(pixel(&at(50), 2, 22), &W); // outline
+        assert_eq!(pixel(&at(50), 4, 22), &CLEAR); // gap
+                                                   // Fill starts at x = 6 and ends after 18 * p% columns.
+        assert_eq!(pixel(&at(50), 10, 22), &[255, 196, 0, 255]);
+        assert_eq!(pixel(&at(50), 20, 22), &CLEAR);
+        assert_eq!(pixel(&at(100), 20, 22), &[76, 194, 80, 255]);
+        assert_eq!(pixel(&at(61), 7, 22), &[76, 194, 80, 255]);
+        assert_eq!(pixel(&at(60), 7, 22), &[255, 196, 0, 255]);
+        assert_eq!(pixel(&at(15), 7, 22), &[255, 196, 0, 255]);
+        assert_eq!(pixel(&at(14), 7, 22), &[232, 52, 52, 255]);
+        assert_eq!(pixel(&at(0), 7, 22), &CLEAR);
+        // No value: empty battery, centred, no number.
+        let none = render(None, None);
+        assert_eq!(pixel(&none, 7, 15), &CLEAR);
+        assert_eq!(pixel(&none, 29, 15), &W); // nub
+        assert!(none[..8 * SIZE * 4].iter().all(|&b| b == 0));
     }
 
     #[test]
-    fn pictograms_fit_above_the_number() {
+    fn number_sits_next_to_the_pictogram() {
         for k in [Kind::Keyboard, Kind::Mouse, Kind::Headset] {
-            for p in [None, Some(5), Some(90), Some(100)] {
-                let (plain, with) = (render(p, None), render(p, Some(k)));
-                assert_eq!(with.len(), SIZE * SIZE * 4);
-                assert_ne!(plain, with);
+            for p in [5, 30, 90, 100] {
+                let px = render(Some(p), Some(k));
+                // Pictogram in blocks 0..5, gap column at block 5 stays empty in the top row.
+                assert!((2..12).all(|y| pixel(&px, 10, y) == CLEAR && pixel(&px, 11, y) == CLEAR));
+                // Last digit ends at the right edge (every digit's right column has a block).
+                assert!((2..12).any(|y| pixel(&px, 31, y) == W));
             }
         }
+        // "100" starts right after the gap: the "1" occupies block 7 (x = 14).
+        let px = render(Some(100), Some(Kind::Mouse));
+        assert!((2..12).any(|y| pixel(&px, 14, y) == W));
     }
 }
