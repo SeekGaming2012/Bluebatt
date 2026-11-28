@@ -1,7 +1,5 @@
 //! Reads paired Bluetooth devices and their battery level.
 
-// Windows has no type source yet, so the variants are never built there.
-#[cfg_attr(windows, allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
     Keyboard,
@@ -9,12 +7,29 @@ pub enum Kind {
     Headset,
 }
 
+impl Kind {
+    /// Guess the device type from its name; None when nothing matches.
+    pub fn from_name(name: &str) -> Option<Kind> {
+        let n = name.to_lowercase();
+        let has = |words: &[&str]| words.iter().any(|w| n.contains(w));
+        if has(&["keyboard", "k65", "k70"]) {
+            Some(Kind::Keyboard)
+        } else if has(&["mouse"]) {
+            Some(Kind::Mouse)
+        } else if has(&["headset", "headphone"]) {
+            Some(Kind::Headset)
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Device {
     pub name: String,
     pub battery: Option<u8>,
     pub connected: bool,
-    /// None when the type is unknown (always the case on Windows for now).
+    /// None when the type is unknown.
     pub kind: Option<Kind>,
 }
 
@@ -96,7 +111,8 @@ mod linux {
                     "input-mouse" => Some(Kind::Mouse),
                     i if i.starts_with("audio-") => Some(Kind::Headset),
                     _ => None,
-                });
+                })
+                .or_else(|| Kind::from_name(&name));
             out.push(Device {
                 name,
                 battery,
@@ -111,7 +127,7 @@ mod linux {
 
 #[cfg(windows)]
 mod win {
-    use super::Device;
+    use super::{Device, Kind};
     use windows::{
         core::{Interface, HSTRING},
         Devices::Bluetooth::{
@@ -174,10 +190,10 @@ mod win {
                     battery = info.Id().ok().and_then(gatt_battery_timeout);
                 }
                 Device {
+                    kind: Kind::from_name(&name),
                     name,
                     battery,
                     connected,
-                    kind: None,
                 }
             })
             .collect()
@@ -233,5 +249,25 @@ mod win {
 
     fn uuid16(short: u32) -> windows::core::GUID {
         windows::core::GUID::from_u128(((short as u128) << 96) | 0x0000_1000_8000_0080_5F9B_34FB)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Kind;
+
+    #[test]
+    fn kind_from_name() {
+        for (n, k) in [
+            ("Logitech K380 Keyboard", Some(Kind::Keyboard)),
+            ("Corsair K70 RGB", Some(Kind::Keyboard)),
+            ("CORSAIR K65", Some(Kind::Keyboard)),
+            ("MX Master Mouse", Some(Kind::Mouse)),
+            ("Arctis Headset", Some(Kind::Headset)),
+            ("WH-1000XM4 Headphones", Some(Kind::Headset)),
+            ("Galaxy Buds", None),
+        ] {
+            assert_eq!(Kind::from_name(n), k, "{n}");
+        }
     }
 }
