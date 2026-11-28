@@ -21,7 +21,8 @@ use tauri_plugin_notification::NotificationExt;
 
 // Linux polls BlueZ over D-Bus (cheap), so it catches new connections quickly.
 const POLL: Duration = Duration::from_secs(if cfg!(target_os = "linux") { 10 } else { 60 });
-const LOW: u8 = 20;
+/// Matches the red battery colour in icon.rs.
+const LOW: u8 = 15;
 
 fn label(d: &Device) -> String {
     let level = d.battery.map_or("n/a".to_string(), |b| format!("{b}%"));
@@ -210,11 +211,11 @@ fn update_tray_main(
 
 static SHOWN: Mutex<Option<Vec<String>>> = Mutex::new(None);
 
-/// Notifies once when a device drops to LOW or below; re-arms when it recovers.
+/// Notifies once when a device drops below LOW; re-arms when it recovers.
 fn notify_low(app: &AppHandle, devices: &[Device], notified: &mut HashSet<String>) {
     for d in devices {
         match d.battery {
-            Some(b) if b <= LOW => {
+            Some(b) if b < LOW => {
                 if notified.insert(d.name.clone()) {
                     let _ = app
                         .notification()
