@@ -67,6 +67,8 @@ fn fix_autostart_file(app: &AppHandle) {
 }
 
 const MAIN: &str = "main";
+/// The always-present app icon (logo) carrying the menu.
+const APP: &str = "app";
 
 /// Gives every device a unique id, used for its tray icon and its low-battery alert.
 /// Two devices with the same name (e.g. identical controllers) get `dev_X` and `dev_X_2`.
@@ -223,6 +225,19 @@ fn update_tray_main(app: &AppHandle, devices: &[(String, Device)]) -> tauri::Res
         show(app, id, Some(*b), d.kind, &label(d, *b), &menu)?;
         keep.push(id.to_string());
     }
+    // The app's own icon with the menu, made after the first battery icon so that one keeps the
+    // icon number Windows already shows on the taskbar; Windows puts this new one behind the ^.
+    let app_tray = match app.tray_by_id(APP) {
+        Some(t) => t,
+        None => {
+            let mut b = TrayIconBuilder::with_id(APP).tooltip("Bluebatt");
+            if let Some(i) = app.default_window_icon() {
+                b = b.icon(i.clone());
+            }
+            b.build(app)?
+        }
+    };
+    app_tray.set_menu(Some(menu.clone()))?;
     // Hide icons that were shown last time but not now. Hidden, not removed: Windows remembers
     // "always show" per icon number, and a re-created icon would get a new number and be hidden
     // behind the ^ arrow again when the device comes back.
