@@ -253,6 +253,36 @@ const SLOT: f64 = 32.0;
 /// Room left for the clock at the right end of a secondary taskbar.
 /// shortcut: measured on Windows 11 at 100% with the default clock; a wider clock would overlap.
 const CLOCK_WIDTH: f64 = 96.0;
+/// Extra room when the clock shows seconds (":27" made it ~18 px wider at 100%).
+const SECONDS_WIDTH: f64 = 24.0;
+
+/// "Show seconds in system tray clock" (Settings > Personalization > Taskbar).
+#[cfg(windows)]
+fn clock_shows_seconds() -> bool {
+    use windows::{
+        core::w,
+        Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD},
+    };
+    let mut v = 0u32;
+    let mut n = 4u32;
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"),
+            w!("ShowSecondsInSystemClock"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut v as *mut u32 as _),
+            Some(&mut n),
+        )
+    };
+    r.is_ok() && v != 0
+}
+
+#[cfg(not(windows))]
+fn clock_shows_seconds() -> bool {
+    false
+}
 
 static OVERLAY_ON: AtomicBool = AtomicBool::new(false);
 /// Latest `render(...)` call for the overlay and its icon count, replayed when the page loads.
@@ -325,6 +355,12 @@ fn taskbar_spot(
 ) -> Option<(PhysicalPosition<i32>, PhysicalSize<i32>)> {
     let main = app.primary_monitor().ok()??;
     let monitors = app.available_monitors().ok()?;
+    let clock = CLOCK_WIDTH
+        + if clock_shows_seconds() {
+            SECONDS_WIDTH
+        } else {
+            0.0
+        };
     monitors
         .iter()
         .filter(|m| m.position() != main.position() && !fullscreen_on(m))
@@ -336,6 +372,7 @@ fn taskbar_spot(
                 *m.size(),
                 work_bottom,
                 m.scale_factor(),
+                clock,
                 icons,
             )
         })
@@ -348,6 +385,7 @@ fn spot_in_taskbar(
     size: PhysicalSize<u32>,
     work_bottom: i32,
     scale: f64,
+    clock: f64,
     icons: usize,
 ) -> Option<(PhysicalPosition<i32>, PhysicalSize<i32>)> {
     let bar_height = pos.y + size.height as i32 - work_bottom;
@@ -355,7 +393,7 @@ fn spot_in_taskbar(
     if bar_height < panel.height {
         return None;
     }
-    let clock = (CLOCK_WIDTH * scale) as i32;
+    let clock = (clock * scale) as i32;
     let x = pos.x + size.width as i32 - clock - panel.width;
     let y = work_bottom + (bar_height - panel.height) / 2;
     Some((PhysicalPosition::new(x, y), panel))
@@ -628,21 +666,26 @@ mod id_tests {
         let hd = S::new(1920, 1080);
         // 2 icons = 64x32, right edge 96 px (clock) from the monitor edge, centred in the bar.
         assert_eq!(
-            spot_in_taskbar(left, hd, 1032, 1.0, 2),
+            spot_in_taskbar(left, hd, 1032, 1.0, 96.0, 2),
             Some((P::new(-160, 1040), S::new(64, 32)))
         );
         // No devices still shows one (empty) icon.
         assert_eq!(
-            spot_in_taskbar(left, hd, 1032, 1.0, 0),
+            spot_in_taskbar(left, hd, 1032, 1.0, 96.0, 0),
             Some((P::new(-128, 1040), S::new(32, 32)))
         );
         // 150% scale: everything 1.5x (72 px taskbar).
         assert_eq!(
-            spot_in_taskbar(P::new(1920, 0), hd, 1008, 1.5, 1),
+            spot_in_taskbar(P::new(1920, 0), hd, 1008, 1.5, 96.0, 1),
             Some((P::new(1920 + 1920 - 144 - 48, 1020), S::new(48, 48)))
         );
+        // Clock with seconds: 24 px more room.
+        assert_eq!(
+            spot_in_taskbar(left, hd, 1032, 1.0, 120.0, 1),
+            Some((P::new(-152, 1040), S::new(32, 32)))
+        );
         // Taskbar hidden, on top or on a side: no bottom strip, so no spot.
-        assert_eq!(spot_in_taskbar(left, hd, 1080, 1.0, 2), None);
+        assert_eq!(spot_in_taskbar(left, hd, 1080, 1.0, 96.0, 2), None);
     }
 }
 
