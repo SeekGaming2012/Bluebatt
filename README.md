@@ -4,7 +4,7 @@ Windows system-tray app that shows the battery level of your Bluetooth devices.
 
 ## What it does
 - One tray icon per connected device that reports a battery level: a Windows 11 style battery (green above 60%, yellow 15-60%, red below 15%) with a keyboard, mouse or headset pictogram and the percentage above it.
-- The tray menu lists those devices with their battery %, plus "Start with system", "Refresh now" and "Quit".
+- A separate Bluebatt logo icon (Windows puts it behind the ^ at first) holds the menu: the devices with their battery %, plus "Start with system", "Refresh now" and "Quit". The battery icons have no menu.
 - Tray menu > "Show on second taskbar" (checkbox): Windows only shows tray icons on the main taskbar, so this draws the same icons, same size and order, in your second monitor's taskbar next to its clock.
 - A notification when a device drops below 15%.
 - Checks every 10 seconds, or right away with "Refresh now".
@@ -49,11 +49,12 @@ Installed from the NSIS installer: Settings > Apps > Installed apps > Bluebatt >
 ```
 & "$env:LOCALAPPDATA\Bluebatt\uninstall.exe"
 ```
-That path is Tauri's default per-user install location and is untested. If it is missing, use Settings. Running via `npx tauri dev` installs nothing, so just quit from the tray menu.
+That is where the installer puts it (checked). Uninstalling also removes the "Start with system" entry (untested). If the path is missing, use Settings. Running via `npx tauri dev` installs nothing, so just quit from the tray menu.
 
 ## Start on startup
 Tray menu > "Start with system" (checkbox, off by default). Windows: adds a Run registry entry for the current user. Linux: writes a `~/.config/autostart` entry. Untick to remove it. Enabling it from `npx tauri dev` registers the dev binary, so enable it from the installed app.
 
 ## Status
 Runs on Windows 11: checked with a Sony ULT WEAR headset, a Corsair K65 PLUS keyboard and a DualSense controller (battery, device type, one icon each). "Start with system" registers correctly.
-Untested: the low-battery notification, autostart after a real login, the GATT fallback with a real device, and the NSIS installer (the CI build is flagged by Windows Defender as a false positive because it is unsigned; building locally with `npx tauri build --no-bundle` works).
+The NSIS installer from CI installs and runs (it is unsigned, so Windows Defender may flag it as a false positive).
+Untested: the low-battery notification, autostart after a real login, and the GATT fallback with a real device.
