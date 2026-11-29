@@ -2,6 +2,9 @@
 name = "bluebatt"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
+authors = ["Leo (SeekGaming2012)"]
+repository = "https://github.com/SeekGaming2012/Bluebatt"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

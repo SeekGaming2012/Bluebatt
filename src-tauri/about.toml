@@ -1,0 +1,17 @@
+# cargo-about: third-party license notices for THIRD_PARTY_LICENSES.html.
+# Regenerate from src-tauri/: cargo about generate about.hbs -o ../THIRD_PARTY_LICENSES.html
+targets = ["x86_64-pc-windows-msvc"]
+# Only licenses that occur in the dependency tree. Order = preference when a crate offers a choice.
+# MPL-2.0: option-ext (via tauri -> dirs), used unmodified; its notice ships in the file.
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "Unicode-3.0",
+    "BSD-3-Clause",
+    "Zlib",
+    "Unlicense",
+    "0BSD",
+    "CC0-1.0",
+    "MIT-0",
+    "MPL-2.0",
+]
