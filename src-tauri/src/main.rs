@@ -405,11 +405,27 @@ fn place_overlay(app: &AppHandle) {
     if !w.is_visible().unwrap_or(false) {
         let _ = w.show();
     }
-    // Clicking a taskbar puts it above other always-on-top windows; re-raise (without taking
-    // focus). Tauri only re-stacks the window when the flag changes.
-    let _ = w.set_always_on_top(false);
-    let _ = w.set_always_on_top(true);
+    raise(&w);
 }
+
+/// Clicking a taskbar puts it above other always-on-top windows; re-raise without taking focus.
+/// Tauri only re-stacks when the flag changes, and toggling it off/on made the icons flash.
+#[cfg(windows)]
+fn raise(w: &tauri::WebviewWindow) {
+    use windows::Win32::{
+        Foundation::HWND,
+        UI::WindowsAndMessaging::{
+            SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        },
+    };
+    let Ok(h) = w.hwnd() else { return };
+    // Tauri's HWND may come from another `windows` version; same pointer.
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    let _ = unsafe { SetWindowPos(HWND(h.0), Some(HWND_TOPMOST), 0, 0, 0, 0, flags) };
+}
+
+#[cfg(not(windows))]
+fn raise(_: &tauri::WebviewWindow) {}
 
 /// Every second: follow monitor and taskbar changes and stay above the taskbar.
 fn overlay_loop(app: AppHandle) {
