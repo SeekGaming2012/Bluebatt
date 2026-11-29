@@ -126,7 +126,6 @@ fn show(
     pct: Option<u8>,
     kind: Option<Kind>,
     tip: &str,
-    menu: &Menu<tauri::Wry>,
 ) -> tauri::Result<()> {
     let tray = match app.tray_by_id(id) {
         Some(t) => t,
@@ -145,7 +144,7 @@ fn show(
     )))?;
     // Windows cuts tray tooltips at 127 UTF-16 units.
     tray.set_tooltip(Some(tip.chars().take(120).collect::<String>()))?;
-    tray.set_menu(Some(menu.clone()))
+    Ok(())
 }
 
 /// One tray icon per device with a battery value; an empty battery icon when there is none.
@@ -217,12 +216,11 @@ fn update_tray_main(app: &AppHandle, devices: &[(String, Device)]) -> tauri::Res
             None,
             None,
             "Bluebatt: no devices with battery info",
-            &menu,
         )?;
         keep.push(MAIN.to_string());
     }
     for (id, d, b) in &devices {
-        show(app, id, Some(*b), d.kind, &label(d, *b), &menu)?;
+        show(app, id, Some(*b), d.kind, &label(d, *b))?;
         keep.push(id.to_string());
     }
     // The app's own icon with the menu, made after the first battery icon so that one keeps the
