@@ -67,6 +67,8 @@ fn fix_autostart_file(app: &AppHandle) {
 }
 
 const MAIN: &str = "main";
+/// Menu line and tooltip of the empty battery icon (tray and second taskbar).
+const NO_DEVICES: &str = "No devices with battery info";
 /// The always-present app icon (logo) carrying the menu.
 const APP: &str = "app";
 
@@ -168,12 +170,7 @@ fn update_tray_main(app: &AppHandle, devices: &[(String, Device)]) -> tauri::Res
         menu.append(&MenuItem::new(app, label(d, *b), false, None::<&str>)?)?;
     }
     if devices.is_empty() {
-        menu.append(&MenuItem::new(
-            app,
-            "No devices with battery info",
-            false,
-            None::<&str>,
-        )?)?;
+        menu.append(&MenuItem::new(app, NO_DEVICES, false, None::<&str>)?)?;
     }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
     let on = app.autolaunch().is_enabled().unwrap_or(false);
@@ -210,13 +207,7 @@ fn update_tray_main(app: &AppHandle, devices: &[(String, Device)]) -> tauri::Res
 
     let mut keep: Vec<String> = Vec::new();
     if devices.is_empty() {
-        show(
-            app,
-            MAIN,
-            None,
-            None,
-            "Bluebatt: no devices with battery info",
-        )?;
+        show(app, MAIN, None, None, NO_DEVICES)?;
         keep.push(MAIN.to_string());
     }
     for (id, d, b) in &devices {
@@ -457,10 +448,7 @@ fn update_overlay(app: &AppHandle, devices: &[(&String, &Device, u8)]) {
         .map(|(_, d, b)| (label(d, *b), icon::render(Some(*b), d.kind)))
         .collect();
     if icons.is_empty() {
-        icons.push((
-            "No devices with battery info".into(),
-            icon::render(None, None),
-        ));
+        icons.push((NO_DEVICES.into(), icon::render(None, None)));
     }
     let js = format!("render({})", serde_json::to_string(&icons).unwrap());
     *OVERLAY_JS.lock().unwrap() = (js.clone(), icons.len());
