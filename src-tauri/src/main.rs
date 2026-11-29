@@ -361,21 +361,65 @@ fn spot_in_taskbar(
     Some((PhysicalPosition::new(x, y), panel))
 }
 
-/// True when the window in front fills exactly this monitor: a fullscreen video or game.
-/// Maximized windows stop at the taskbar and the desktop spans all monitors, so neither counts.
+/// True when a window filling exactly this monitor (a fullscreen video or game) is above its
+/// taskbar, focused or not: a fullscreen video on the second monitor while you work on the main
+/// one still covers that taskbar. Maximized windows stop at the taskbar and the desktop spans all
+/// monitors, so neither counts.
 #[cfg(windows)]
 fn fullscreen_on(m: &tauri::Monitor) -> bool {
-    use windows::Win32::{
-        Foundation::RECT,
-        UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect},
+    use windows::{
+        core::BOOL,
+        Win32::{
+            Foundation::{HWND, LPARAM, RECT},
+            Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED},
+            UI::WindowsAndMessaging::{
+                EnumWindows, GetClassNameW, GetWindowRect, GetWindowThreadProcessId,
+                IsWindowVisible,
+            },
+        },
     };
-    let mut r = RECT::default();
-    let hwnd = unsafe { GetForegroundWindow() };
-    if hwnd.is_invalid() || unsafe { GetWindowRect(hwnd, &mut r) }.is_err() {
-        return false;
+    struct Scan {
+        mon: (i32, i32, i32, i32),
+        pid: u32,
+        full: bool,
     }
-    let (p, s) = (m.position(), m.size());
-    (r.left, r.top, r.right, r.bottom) == (p.x, p.y, p.x + s.width as i32, p.y + s.height as i32)
+    // EnumWindows goes from the top of the Z-order down; returning false stops it.
+    unsafe extern "system" fn visit(h: HWND, l: LPARAM) -> BOOL {
+        let s = &mut *(l.0 as *mut Scan);
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        // Cloaked = hidden by DWM though "visible" (other virtual desktop, suspended UWP app).
+        let mut cloaked = 0u32;
+        let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as _, 4);
+        let mut r = RECT::default();
+        if !IsWindowVisible(h).as_bool()
+            || cloaked != 0
+            || pid == s.pid
+            || GetWindowRect(h, &mut r).is_err()
+        {
+            return true.into();
+        }
+        let (x0, y0, x1, y1) = s.mon;
+        if (r.left, r.top, r.right, r.bottom) == s.mon {
+            s.full = true;
+            return false.into();
+        }
+        let mut class = [0u16; 32];
+        let n = GetClassNameW(h, &mut class) as usize;
+        let on_mon = r.left >= x0 && r.right <= x1 && r.top >= y0 && r.bottom <= y1;
+        // Reached this monitor's taskbar first: it is on top, nothing covers it.
+        let taskbar = String::from_utf16_lossy(&class[..n]) == "Shell_SecondaryTrayWnd";
+        (!(taskbar && on_mon)).into()
+    }
+    let (p, sz) = (m.position(), m.size());
+    let mut s = Scan {
+        mon: (p.x, p.y, p.x + sz.width as i32, p.y + sz.height as i32),
+        pid: std::process::id(),
+        full: false,
+    };
+    // Err only means the scan stopped early.
+    let _ = unsafe { EnumWindows(Some(visit), LPARAM(&mut s as *mut Scan as isize)) };
+    s.full
 }
 
 #[cfg(not(windows))]
