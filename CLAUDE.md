@@ -31,6 +31,7 @@ Windows system-tray app (Rust + Tauri v2) that shows the battery level of paired
 ## Conventions
 - Rust 2021, `cargo fmt` and `cargo clippy` clean before committing.
 - Small commits, one concern each.
+- No `Co-Authored-By: Claude` (or any Claude attribution) in commit messages or PRs; Leo wants commits to show only SeekGaming2012.
 - Do not add dependencies without a reason; this is a small tray app.
 - The user is Leo; keep explanations short and say plainly when something is untested.
 
