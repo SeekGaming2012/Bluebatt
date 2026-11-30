@@ -521,9 +521,8 @@ fn overlay_loop(app: AppHandle) {
     });
 }
 
-/// Same icons and tooltips as the tray, in the tray's order.
-fn update_overlay(app: &AppHandle, devices: &[(&String, &Device, u8)]) {
-    let order = ORDER.lock().unwrap().clone();
+/// Same icons and tooltips as the tray, in the tray's order (`order`, newest first).
+fn overlay_icons(order: &[String], devices: &[(&String, &Device, u8)]) -> Vec<(String, Vec<u8>)> {
     let mut icons: Vec<(String, Vec<u8>)> = order
         .iter()
         .filter_map(|id| devices.iter().find(|(i, _, _)| *i == id))
@@ -532,6 +531,11 @@ fn update_overlay(app: &AppHandle, devices: &[(&String, &Device, u8)]) {
     if icons.is_empty() {
         icons.push((NO_DEVICES.into(), icon::render(None, None)));
     }
+    icons
+}
+
+fn update_overlay(app: &AppHandle, devices: &[(&String, &Device, u8)]) {
+    let icons = overlay_icons(&ORDER.lock().unwrap(), devices);
     let js = format!("render({})", serde_json::to_string(&icons).unwrap());
     *OVERLAY_JS.lock().unwrap() = (js.clone(), icons.len());
     if let Some(w) = app.get_webview_window(OVERLAY) {
@@ -657,6 +661,29 @@ mod id_tests {
         assert_eq!(at(Some(10)), 0);
         assert_eq!(at(Some(15)), 0); // recovered: re-arms
         assert_eq!(at(Some(14)), 1);
+    }
+
+    #[test]
+    fn overlay_follows_tray_order() {
+        use super::{overlay_icons, NO_DEVICES};
+        let d = |name: &str| Device {
+            name: name.into(),
+            battery: Some(50),
+            connected: true,
+            kind: None,
+        };
+        let (a, b, c) = (d("Pad"), d("Mouse"), d("Keys"));
+        let ids = ["dev_Pad", "dev_Mouse", "dev_Keys"].map(String::from);
+        let devices = [(&ids[0], &a, 50), (&ids[1], &b, 50), (&ids[2], &c, 50)];
+        // Tray order: Keys newest (left), then Pad, then Mouse; Gone is hidden.
+        let order = ["dev_Keys", "dev_Gone", "dev_Pad", "dev_Mouse"].map(String::from);
+        let tips: Vec<String> = overlay_icons(&order, &devices)
+            .into_iter()
+            .map(|(t, _)| t)
+            .collect();
+        assert_eq!(tips, ["Keys: 50%", "Pad: 50%", "Mouse: 50%"]);
+        // Nothing to show: one empty icon.
+        assert_eq!(overlay_icons(&order, &[])[0].0, NO_DEVICES);
     }
 
     #[test]
