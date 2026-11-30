@@ -87,8 +87,12 @@ mod linux {
             .path("/")?
             .build()?
             .get_managed_objects()?;
+        // HashMap order changes every call; go by object path so same-named devices keep their
+        // order (and ids/icons) each poll. The sort by name below is stable.
+        let mut objects: Vec<_> = objects.into_iter().collect();
+        objects.sort_by_key(|(path, _)| path.to_string());
         let mut out = Vec::new();
-        for ifaces in objects.values() {
+        for (_, ifaces) in &objects {
             let Some(dev) = ifaces.get("org.bluez.Device1") else {
                 continue;
             };
@@ -177,7 +181,8 @@ mod win {
             true,
         ));
         let mut out = dedupe(all);
-        // Windows does not promise a stable order; ids and redraws depend on it.
+        // Windows does not promise a stable order; ids and redraws depend on it. Stable sort:
+        // same names stay in device-id order from `enumerate`.
         out.sort_by(|a, b| a.name.cmp(&b.name));
         out
     }
@@ -217,6 +222,10 @@ mod win {
             DeviceInformation::FindAllAsyncAqsFilterAndAdditionalProperties(&selector, &props)
                 .and_then(|op| op.get());
         let Ok(found) = found else { return vec![] };
+        let mut found: Vec<DeviceInformation> = found.into_iter().collect();
+        // By fixed device id, so same-named devices keep their order (and ids/icons) each poll;
+        // read_devices' sort by name is stable.
+        found.sort_by_key(|i| i.Id().map(|s| s.to_string()).unwrap_or_default());
         found
             .into_iter()
             .filter(|info| info.Name().is_ok_and(|n| !n.is_empty()))
