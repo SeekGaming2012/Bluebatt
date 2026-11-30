@@ -541,11 +541,11 @@ fn update_overlay(app: &AppHandle, devices: &[(&String, &Device, u8)]) {
 }
 
 /// Alert texts for devices that just dropped below LOW: once per drop, re-armed when the
-/// device is back at LOW or above.
+/// device is back at LOW or above. A disconnected device's value may be stale: it counts as none.
 fn low_alerts(devices: &[(String, Device)], notified: &mut HashSet<String>) -> Vec<String> {
     let mut out = Vec::new();
     for (id, d) in devices {
-        match d.battery {
+        match d.battery.filter(|_| d.connected) {
             Some(b) if b < LOW => {
                 if notified.insert(id.clone()) {
                     out.push(format!("{} is at {b}%", d.name));
@@ -640,15 +640,17 @@ mod id_tests {
     fn low_alert_once_per_drop() {
         use super::low_alerts;
         let mut notified = Default::default();
-        let mut at = |battery| {
+        let mut at_conn = |battery, connected| {
             let d = Device {
                 name: "Pad".into(),
                 battery,
-                connected: true,
+                connected,
                 kind: None,
             };
             low_alerts(&[("dev_Pad".into(), d)], &mut notified).len()
         };
+        assert_eq!(at_conn(Some(10), false), 0); // switched off: stale value, no alert
+        let mut at = |battery| at_conn(battery, true);
         assert_eq!(at(Some(14)), 1);
         assert_eq!(at(Some(14)), 0); // already told
         assert_eq!(at(None), 0); // no value for a while: changes nothing
