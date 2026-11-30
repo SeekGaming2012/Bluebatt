@@ -29,7 +29,9 @@ jobs:
       - run: cargo test
         working-directory: src-tauri
       # Regenerate the third-party notices shipped in the installer from the current dependencies.
-      - run: cargo install cargo-about --locked --features cli
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about
       - run: cargo about generate about.hbs -o ../THIRD_PARTY_LICENSES.html
         working-directory: src-tauri
       - run: npm ci
