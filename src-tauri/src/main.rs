@@ -248,13 +248,11 @@ static ORDER: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Windows shows tray icons only on the main taskbar. "Show on second taskbar" draws the same
 /// icons in a see-through always-on-top window pinned to the second monitor's taskbar.
 const OVERLAY: &str = "overlay";
-/// Like the tray at 100% scale: 16 px icons in 32 px high slots (sizes also in src/index.html).
+/// Like the tray at 100% scale: 16 px icons in 32 px slots (sizes also in src/index.html).
 const SLOT: f64 = 32.0;
-/// Wider than the tray's square slots: at 32 px the icons looked crammed.
-const SLOT_WIDTH: f64 = 40.0;
-/// Room left for the clock at the right end of a secondary taskbar.
+/// Room left for the clock at the right end of a secondary taskbar, plus a 12 px gap before it.
 /// shortcut: measured on Windows 11 at 100% with the default clock; a wider clock would overlap.
-const CLOCK_WIDTH: f64 = 96.0;
+const CLOCK_WIDTH: f64 = 108.0;
 /// Extra room when the clock shows seconds (":27" made it ~18 px wider at 100%).
 const SECONDS_WIDTH: f64 = 24.0;
 
@@ -291,7 +289,7 @@ static OVERLAY_ON: AtomicBool = AtomicBool::new(false);
 static OVERLAY_JS: Mutex<(String, usize)> = Mutex::new((String::new(), 1));
 
 fn overlay_size(icons: usize) -> LogicalSize<f64> {
-    LogicalSize::new(icons.max(1) as f64 * SLOT_WIDTH, SLOT)
+    LogicalSize::new(icons.max(1) as f64 * SLOT, SLOT)
 }
 
 /// "1" when the option is on, in the app config dir.
@@ -322,9 +320,9 @@ fn overlay_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
     }
     let w = WebviewWindowBuilder::new(app, OVERLAY, WebviewUrl::default())
         .title("Bluebatt")
-        .inner_size(SLOT_WIDTH, SLOT)
+        .inner_size(SLOT, SLOT)
         // Without a minimum, Windows keeps the window at least ~136 px wide.
-        .min_inner_size(SLOT_WIDTH, SLOT)
+        .min_inner_size(SLOT, SLOT)
         .decorations(false)
         .shadow(false)
         .transparent(true)
@@ -669,22 +667,22 @@ mod id_tests {
         // 2 icons = 64x32, right edge 96 px (clock) from the monitor edge, centred in the bar.
         assert_eq!(
             spot_in_taskbar(left, hd, 1032, 1.0, 96.0, 2),
-            Some((P::new(-176, 1040), S::new(80, 32)))
+            Some((P::new(-160, 1040), S::new(64, 32)))
         );
         // No devices still shows one (empty) icon.
         assert_eq!(
             spot_in_taskbar(left, hd, 1032, 1.0, 96.0, 0),
-            Some((P::new(-136, 1040), S::new(40, 32)))
+            Some((P::new(-128, 1040), S::new(32, 32)))
         );
         // 150% scale: everything 1.5x (72 px taskbar).
         assert_eq!(
             spot_in_taskbar(P::new(1920, 0), hd, 1008, 1.5, 96.0, 1),
-            Some((P::new(1920 + 1920 - 144 - 60, 1020), S::new(60, 48)))
+            Some((P::new(1920 + 1920 - 144 - 48, 1020), S::new(48, 48)))
         );
         // Clock with seconds: 24 px more room.
         assert_eq!(
             spot_in_taskbar(left, hd, 1032, 1.0, 120.0, 1),
-            Some((P::new(-160, 1040), S::new(40, 32)))
+            Some((P::new(-152, 1040), S::new(32, 32)))
         );
         // Taskbar hidden, on top or on a side: no bottom strip, so no spot.
         assert_eq!(spot_in_taskbar(left, hd, 1080, 1.0, 96.0, 2), None);
