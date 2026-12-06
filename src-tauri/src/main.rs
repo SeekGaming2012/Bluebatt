@@ -152,15 +152,16 @@ fn show(
     let tray = match app.tray_by_id(id) {
         Some(t) => t,
         None => {
-            // Windows puts a new tray icon left of the others; a hidden one keeps its slot.
-            ORDER.lock().unwrap().insert(0, id.to_string());
             // Built with its picture: before the taskbar exists (at login) updates fail, and
             // tray-icon re-adds the icon from what it was built with once the taskbar appears.
-            return TrayIconBuilder::with_id(id)
+            TrayIconBuilder::with_id(id)
                 .icon(img)
                 .tooltip(tip)
-                .build(app)
-                .map(|_| ());
+                .build(app)?;
+            // Windows puts a new tray icon left of the others; a hidden one keeps its slot.
+            // Only after a successful build, or a retry would list the id twice.
+            ORDER.lock().unwrap().insert(0, id.to_string());
+            return Ok(());
         }
     };
     // It may have been hidden when the device went away.
