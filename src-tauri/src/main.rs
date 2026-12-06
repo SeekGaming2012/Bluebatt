@@ -262,12 +262,21 @@ fn update_tray_main(app: &AppHandle, devices: &[(String, Device)]) -> tauri::Res
     // behind the ^ arrow again when the device comes back.
     let before = std::mem::replace(&mut *SHOWN.lock().unwrap(), keep.clone());
     for id in before.iter().filter(|id| !keep.contains(id)) {
-        if let Some(t) = app.tray_by_id(id) {
-            let _ = t.set_visible(false);
-        }
+        hide(app, id);
     }
     update_overlay(app, &devices);
     Ok(())
+}
+
+/// Before the taskbar exists (at login) hiding fails: keep the icon in SHOWN and redraw on the
+/// next poll, so it is hidden once the taskbar is there instead of staying as a blank icon.
+fn hide(app: &AppHandle, id: &str) {
+    if let Some(t) = app.tray_by_id(id) {
+        if t.set_visible(false).is_err() {
+            SHOWN.lock().unwrap().push(id.to_string());
+            REDRAW.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 static SHOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -308,9 +317,7 @@ fn restore_order(app: &AppHandle) {
     };
     for id in saved.lines().filter(|id| !id.is_empty()) {
         if app.tray_by_id(id).is_none() && show(app, id, None, None, "").is_ok() {
-            if let Some(t) = app.tray_by_id(id) {
-                let _ = t.set_visible(false);
-            }
+            hide(app, id);
         }
     }
 }
