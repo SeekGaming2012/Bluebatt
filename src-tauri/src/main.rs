@@ -112,6 +112,9 @@ fn on_menu(app: &AppHandle, id: &str, tx: &mpsc::Sender<()>) {
             };
             #[cfg(target_os = "linux")]
             fix_autostart_file(app);
+            // The checkbox flipped itself; redraw so it shows the real state if the toggle failed.
+            REDRAW.store(true, Ordering::Relaxed);
+            let _ = tx.send(());
         }
         "overlay" => {
             set_overlay_on(app, !OVERLAY_ON.load(Ordering::Relaxed));
@@ -122,6 +125,17 @@ fn on_menu(app: &AppHandle, id: &str, tx: &mpsc::Sender<()>) {
     }
 }
 
+/// Windows cuts tray tooltips at 127 UTF-16 units (an emoji is 2); cut whole characters instead.
+fn tray_tip(tip: &str) -> String {
+    let mut units = 0;
+    tip.chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= 127
+        })
+        .collect()
+}
+
 fn show(
     app: &AppHandle,
     id: &str,
@@ -129,23 +143,30 @@ fn show(
     kind: Option<Kind>,
     tip: &str,
 ) -> tauri::Result<()> {
+    let img = Image::new_owned(
+        icon::render(pct, kind),
+        icon::SIZE as u32,
+        icon::SIZE as u32,
+    );
+    let tip = tray_tip(tip);
     let tray = match app.tray_by_id(id) {
         Some(t) => t,
         None => {
             // Windows puts a new tray icon left of the others; a hidden one keeps its slot.
             ORDER.lock().unwrap().insert(0, id.to_string());
-            TrayIconBuilder::with_id(id).build(app)?
+            // Built with its picture: before the taskbar exists (at login) updates fail, and
+            // tray-icon re-adds the icon from what it was built with once the taskbar appears.
+            return TrayIconBuilder::with_id(id)
+                .icon(img)
+                .tooltip(tip)
+                .build(app)
+                .map(|_| ());
         }
     };
     // It may have been hidden when the device went away.
     tray.set_visible(true)?;
-    tray.set_icon(Some(Image::new_owned(
-        icon::render(pct, kind),
-        icon::SIZE as u32,
-        icon::SIZE as u32,
-    )))?;
-    // Windows cuts tray tooltips at 127 UTF-16 units.
-    tray.set_tooltip(Some(tip.chars().take(120).collect::<String>()))?;
+    tray.set_icon(Some(img))?;
+    tray.set_tooltip(Some(tip))?;
     Ok(())
 }
 
@@ -154,9 +175,15 @@ fn update_tray(app: &AppHandle, devices: Vec<(String, Device)>) {
     let app2 = app.clone();
     // Tray and menu objects must be created on the main thread.
     let _ = app.run_on_main_thread(move || {
-        let _ = update_tray_main(&app2, &devices);
+        if update_tray_main(&app2, &devices).is_err() {
+            // E.g. no taskbar yet at login: the poller draws again next time.
+            REDRAW.store(true, Ordering::Relaxed);
+        }
     });
 }
+
+/// Set when a redraw failed or must happen even though no device changed.
+static REDRAW: AtomicBool = AtomicBool::new(false);
 
 fn update_tray_main(app: &AppHandle, devices: &[(String, Device)]) -> tauri::Result<()> {
     // Devices without a battery value (disconnected, or reporting nothing) get no icon or line.
@@ -514,9 +541,11 @@ fn raise(w: &tauri::WebviewWindow) {
 fn raise(_: &tauri::WebviewWindow) {}
 
 /// Every second: follow monitor and taskbar changes and stay above the taskbar.
+/// On the main thread, like every other `place_overlay` call, so the window is never created twice.
 fn overlay_loop(app: AppHandle) {
     thread::spawn(move || loop {
-        place_overlay(&app);
+        let a = app.clone();
+        let _ = app.run_on_main_thread(move || place_overlay(&a));
         thread::sleep(Duration::from_secs(1));
     });
 }
@@ -588,6 +617,9 @@ fn main() {
                     let devices = with_ids(battery::read_devices());
                     // Redrawing writes icon files on Linux and makes some panels flicker; skip it
                     // when nothing changed.
+                    if REDRAW.swap(false, Ordering::Relaxed) {
+                        last = None;
+                    }
                     if last.as_ref() != Some(&devices) {
                         update_tray(&handle, devices.clone());
                         last = Some(devices.clone());
@@ -638,6 +670,15 @@ mod id_tests {
             .map(|(id, _)| id)
             .collect();
         assert_eq!(ids, ["dev_Dual_Sense", "dev_Mouse", "dev_Dual_Sense_2"]);
+    }
+
+    #[test]
+    fn tooltip_fits_windows_limit() {
+        use super::tray_tip;
+        assert_eq!(tray_tip("Pad: 50%"), "Pad: 50%");
+        assert_eq!(tray_tip(&"a".repeat(200)).len(), 127);
+        // 63 emoji = 126 units; a 64th would make 128.
+        assert_eq!(tray_tip(&"🎮".repeat(70)).chars().count(), 63);
     }
 
     #[test]
