@@ -388,21 +388,21 @@ fn taskbar_spot(
         } else {
             0.0
         };
-    monitors
-        .iter()
-        .filter(|m| m.position() != main.position() && !fullscreen_on(m))
-        .find_map(|m| {
-            let work = m.work_area();
-            let work_bottom = work.position.y + work.size.height as i32;
-            spot_in_taskbar(
-                *m.position(),
-                *m.size(),
-                work_bottom,
-                m.scale_factor(),
-                clock,
-                icons,
-            )
-        })
+    // Hide rather than move on to a third monitor while this one is fullscreen.
+    let m = monitors.iter().find(|m| m.position() != main.position())?;
+    if fullscreen_on(m) {
+        return None;
+    }
+    let work = m.work_area();
+    let work_bottom = work.position.y + work.size.height as i32;
+    spot_in_taskbar(
+        *m.position(),
+        *m.size(),
+        work_bottom,
+        m.scale_factor(),
+        clock,
+        icons,
+    )
 }
 
 /// The geometry behind `taskbar_spot`, in physical pixels. The taskbar is the strip between
