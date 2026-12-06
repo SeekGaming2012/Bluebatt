@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Default capability",
   "windows": ["*"],
-  "permissions": ["notification:default"]
+  "permissions": []
 }

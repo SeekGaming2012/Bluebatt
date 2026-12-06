@@ -456,7 +456,7 @@ mod win {
         }
     }
 
-    fn uuid16(short: u32) -> windows::core::GUID {
+    pub(super) fn uuid16(short: u32) -> windows::core::GUID {
         windows::core::GUID::from_u128(((short as u128) << 96) | 0x0000_1000_8000_0080_5F9B_34FB)
     }
 }
@@ -491,6 +491,16 @@ mod tests {
         assert_eq!(dualsense_level(0x13), Some(35)); // charging
         assert_eq!(dualsense_level(0x20), Some(100)); // full
         assert_eq!(dualsense_level(0xF0), None); // error state
+    }
+
+    /// 16-bit ids expand into the Bluetooth base UUID 0000xxxx-0000-1000-8000-00805F9B34FB.
+    #[cfg(windows)]
+    #[test]
+    fn gatt_uuid16() {
+        use super::win::uuid16;
+        use windows::core::GUID;
+        let want = GUID::from_u128(0x0000180F_0000_1000_8000_00805F9B34FB);
+        assert_eq!(uuid16(0x180F), want);
     }
 
     /// Values as Windows reported them for real devices (ULT WEAR, K65 PLUS, DualSense).
