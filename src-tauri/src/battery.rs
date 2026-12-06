@@ -153,6 +153,12 @@ mod win {
         Devices::Enumeration::{DeviceInformation, DeviceInformationKind},
         Foundation::IReference,
         Storage::Streams::DataReader,
+        Win32::Devices::HumanInterfaceDevice::HidD_GetFeature,
+        Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE},
+        Win32::Storage::FileSystem::{
+            CreateFileW, ReadFile, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+            OPEN_EXISTING,
+        },
         Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED},
     };
     use windows_collections::IIterable;
@@ -252,8 +258,15 @@ mod win {
                 if battery.is_none() && connected {
                     battery = container.as_ref().and_then(container_battery);
                 }
+                // Sony controllers only report battery in their own HID input report.
+                if battery.is_none() && connected {
+                    battery = container.as_ref().and_then(dualsense_battery);
+                }
                 if battery.is_none() && le && connected {
-                    battery = info.Id().ok().and_then(gatt_battery_timeout);
+                    battery = info
+                        .Id()
+                        .ok()
+                        .and_then(|id| with_timeout(id.to_string(), move || gatt_battery(&id)));
                 }
                 let kind = if le {
                     le_kind(u16_prop(LE_CATEGORY), u16_prop(LE_SUBCATEGORY))
@@ -315,12 +328,11 @@ mod win {
         }
     }
 
-    /// A silent device would block `.get()` forever, so read on a side thread and give up after 10 s.
-    /// A timed-out thread stays until the device answers; while it does, that device is skipped,
-    /// so there is at most one stuck thread per device.
-    fn gatt_battery_timeout(id: HSTRING) -> Option<u8> {
+    /// A silent device would block a read forever, so read on a side thread and give up after 10 s.
+    /// A timed-out thread stays until the device answers; while it does, that device (`key`) is
+    /// skipped, so there is at most one stuck thread per device.
+    fn with_timeout(key: String, read: impl FnOnce() -> Option<u8> + Send + 'static) -> Option<u8> {
         static PENDING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-        let key = id.to_string();
         {
             let mut pending = PENDING.lock().unwrap();
             if pending.contains(&key) {
@@ -331,7 +343,7 @@ mod win {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             init_thread();
-            let battery = gatt_battery(&id);
+            let battery = read();
             PENDING.lock().unwrap().retain(|k| *k != key);
             let _ = tx.send(battery);
         });
@@ -374,6 +386,68 @@ mod win {
             .ok()
     }
 
+    /// DualSense (054C:0CE6) or DualSense Edge (054C:0DF2) HID interface in this container.
+    fn dualsense_battery(container: &GUID) -> Option<u8> {
+        let aqs = HSTRING::from(format!(
+            "System.Devices.InterfaceClassGuid:=\"{{4D1E55B2-F16F-11CF-88CB-001111000030}}\" \
+             AND System.Devices.InterfaceEnabled:=System.StructuredQueryType.Boolean#True \
+             AND System.Devices.ContainerId:=\"{{{container:?}}}\" \
+             AND System.DeviceInterface.Hid.VendorId:=1356 \
+             AND (System.DeviceInterface.Hid.ProductId:=3302 OR System.DeviceInterface.Hid.ProductId:=3570)"
+        ));
+        let found = DeviceInformation::FindAllAsyncAqsFilter(&aqs)
+            .and_then(|op| op.get())
+            .ok()?;
+        let path = found.GetAt(0).ok()?.Id().ok()?;
+        with_timeout(path.to_string(), move || read_dualsense(&path))
+    }
+
+    /// Over Bluetooth the DualSense sends short reports (0x01, no battery) until feature report
+    /// 0x05 is read; then it streams full 0x31 reports (Steam and SDL switch it the same way).
+    fn read_dualsense(path: &HSTRING) -> Option<u8> {
+        let h = unsafe {
+            CreateFileW(
+                path,
+                (GENERIC_READ | GENERIC_WRITE).0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAGS_AND_ATTRIBUTES(0),
+                None,
+            )
+        }
+        .ok()?;
+        let mut feature = [0u8; 256];
+        feature[0] = 0x05;
+        let mut battery = None;
+        if unsafe { HidD_GetFeature(h, feature.as_mut_ptr().cast(), feature.len() as u32) } {
+            let mut buf = [0u8; 128];
+            // Short reports from before the switch may still be queued.
+            for _ in 0..20 {
+                let mut n = 0;
+                if unsafe { ReadFile(h, Some(&mut buf), Some(&mut n), None) }.is_err() {
+                    break;
+                }
+                if buf[0] == 0x31 && n > 54 {
+                    battery = dualsense_level(buf[54]);
+                    break;
+                }
+            }
+        }
+        let _ = unsafe { CloseHandle(h) };
+        battery
+    }
+
+    /// Input report status byte: low nibble = level in tenths, high nibble = state
+    /// (0 discharging, 1 charging, 2 full, else error). Same as Linux hid-playstation.
+    pub(super) fn dualsense_level(status: u8) -> Option<u8> {
+        match status >> 4 {
+            0 | 1 => Some(((status & 0x0F) * 10 + 5).min(100)),
+            2 => Some(100),
+            _ => None,
+        }
+    }
+
     fn uuid16(short: u32) -> windows::core::GUID {
         windows::core::GUID::from_u128(((short as u128) << 96) | 0x0000_1000_8000_0080_5F9B_34FB)
     }
@@ -396,6 +470,18 @@ mod tests {
         ] {
             assert_eq!(Kind::from_name(n), k, "{n}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dualsense_status_byte() {
+        use super::win::dualsense_level;
+        assert_eq!(dualsense_level(0x00), Some(5)); // discharging, lowest step
+        assert_eq!(dualsense_level(0x07), Some(75));
+        assert_eq!(dualsense_level(0x0A), Some(100)); // 10 tenths, capped
+        assert_eq!(dualsense_level(0x13), Some(35)); // charging
+        assert_eq!(dualsense_level(0x20), Some(100)); // full
+        assert_eq!(dualsense_level(0xF0), None); // error state
     }
 
     /// Values as Windows reported them for real devices (ULT WEAR, K65 PLUS, DualSense).

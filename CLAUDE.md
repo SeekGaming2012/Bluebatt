@@ -24,6 +24,7 @@ Windows system-tray app (Rust + Tauri v2) that shows the battery level of paired
 - Request property `{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2` (a byte, 0-100) and `System.Devices.Aep.IsConnected`.
 - Classic devices (e.g. headsets) often have that property only on a service sub-device (Hands-Free AG): if missing, look it up on `DeviceInformationKind::Device` nodes with the same `System.Devices.ContainerId`. Checked on a Sony ULT WEAR.
 - Device type comes from `Cod.Major/Minor` (classic) or `Le.Appearance.Category/Subcategory` (BLE), falling back to the name.
+- DualSense / DualSense Edge never have that property: read their HID interface (same container, VID 054C) instead. Reading feature report 0x05 switches the controller to full 0x31 reports (as Steam/SDL do; old DirectInput-only games may lose input until it reconnects), battery is the status byte at offset 54. Checked on a DualSense over Bluetooth.
 - For BLE devices without that property, fall back to GATT Battery Service `0000180F` / characteristic `00002A19`.
 - Devices that report nothing (or are disconnected) get no icon and no menu line. That is expected, not a bug.
 - Call `RoInitialize(RO_INIT_MULTITHREADED)` at the start of the worker thread.
