@@ -6,8 +6,8 @@ Free and open source under the [MIT License](LICENSE).
 Third-party licenses: see THIRD_PARTY_LICENSES.html (also included in the installer).
 
 ## What it does
-- One tray icon per connected device that reports a battery level: a Windows 11 style battery (green above 60%, yellow 15-60%, red below 15%) with a keyboard, mouse or headset pictogram and the percentage above it.
-- A separate Bluebatt logo icon (Windows puts it behind the ^ at first) holds the menu: the devices with their battery %, plus "Start with system", "Refresh now" and "Quit". The battery icons have no menu.
+- One tray icon per connected device that reports a battery level: a Windows 11 style battery (green above 60%, yellow 15-60%, red below 15%) with a keyboard, mouse, headset or gamepad pictogram and the percentage above it.
+- A separate Bluebatt logo icon (Windows puts it behind the ^ at first) holds the menu: the devices with their battery %, plus "Start with system", "Show on second taskbar", "Refresh now" and "Quit". The battery icons have no menu.
 - Tray menu > "Show on second taskbar" (checkbox): Windows only shows tray icons on the main taskbar, so this draws the same icons, same size and order, in your second monitor's taskbar next to its clock.
 - A notification when a device drops below 15%.
 - Checks every 10 seconds, or right away with "Refresh now".
@@ -19,6 +19,7 @@ Rust + Tauri (tray app; its only window is the optional on-screen panel).
 ## How battery levels are read
 - All devices: the Windows device property `{104EA319-6EE2-4701-BD47-8DDBF425BBE5}, 2`, read through WinRT `DeviceInformation` (the `windows` crate). Headsets often have it only on a sub-device (Hands-Free), which is found by the device's container ID.
 - BLE devices without that property: GATT Battery Service (0x180F) / Battery Level (0x2A19).
+- DualSense / DualSense Edge controllers (they never have that property): the battery byte in the controller's own HID input report. Reading it switches the controller to full reports, as Steam does; old DirectInput-only games may lose input until it reconnects.
 - Some devices report nothing; those get no icon.
 
 ## Setup (run on Windows)
