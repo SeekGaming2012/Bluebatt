@@ -151,23 +151,72 @@ fn show(
     let tip = tray_tip(tip);
     let tray = match app.tray_by_id(id) {
         Some(t) => t,
-        None => {
-            // Built with its picture: before the taskbar exists (at login) updates fail, and
-            // tray-icon re-adds the icon from what it was built with once the taskbar appears.
-            TrayIconBuilder::with_id(id)
-                .icon(img)
-                .tooltip(tip)
-                .build(app)?;
-            // Windows puts a new tray icon left of the others; a hidden one keeps its slot.
-            // Only after a successful build, or a retry would list the id twice.
-            ORDER.lock().unwrap().insert(0, id.to_string());
-            return Ok(());
-        }
+        None => return create_in_slot(app, id, img, &tip),
     };
     // It may have been hidden when the device went away.
     tray.set_visible(true)?;
     tray.set_icon(Some(img))?;
     tray.set_tooltip(Some(tip))?;
+    Ok(())
+}
+
+/// Tray ids in the order their icons are created, saved in `trays.txt`; loaded on first use.
+static SLOTS: Mutex<Option<Vec<String>>> = Mutex::new(None);
+
+/// Index of `id` in `slots`, appended if new (true when it was).
+fn slot_of(slots: &mut Vec<String>, id: &str) -> (usize, bool) {
+    match slots.iter().position(|s| s == id) {
+        Some(n) => (n, false),
+        None => {
+            slots.push(id.to_string());
+            (slots.len() - 1, true)
+        }
+    }
+}
+
+/// Windows keys "show on taskbar" on exe path + icon number, and tray-icon numbers icons in
+/// creation order. So icons are always created in the saved slot order (earlier slots not shown
+/// yet become hidden placeholders) and each device keeps its number and setting across restarts.
+/// The app icon always comes right after slot 0.
+/// shortcut: the list only grows, so every device ever seen before `id` gets a hidden icon;
+/// add a way to forget devices if that list ever gets long.
+fn create_in_slot(app: &AppHandle, id: &str, img: Image<'static>, tip: &str) -> tauri::Result<()> {
+    let file = config_file(app, "trays.txt");
+    let mut guard = SLOTS.lock().unwrap();
+    let slots = guard.get_or_insert_with(|| {
+        file.as_ref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .map(|s| s.lines().map(String::from).collect())
+            .unwrap_or_default()
+    });
+    let (n, new) = slot_of(slots, id);
+    if let (true, Some(p)) = (new, &file) {
+        let _ = std::fs::create_dir_all(p.parent().unwrap());
+        let _ = std::fs::write(p, slots.join("\n"));
+    }
+    for (i, s) in slots[..=n].iter().enumerate() {
+        if app.tray_by_id(s).is_none() {
+            let b = TrayIconBuilder::with_id(s);
+            if i == n {
+                // Built with its picture: before the taskbar exists (at login) updates fail, and
+                // tray-icon re-adds the icon from what it was built with once the taskbar appears.
+                b.icon(img.clone()).tooltip(tip).build(app)?;
+            } else {
+                b.build(app)?.set_visible(false)?;
+            }
+            // Windows puts a new tray icon left of the others; a hidden one keeps its slot.
+            // Only after a successful build, or a retry would list the id twice.
+            ORDER.lock().unwrap().insert(0, s.clone());
+        }
+        if i == 0 && app.tray_by_id(APP).is_none() {
+            // The app's own icon, carrying the menu; Windows puts it behind the ^.
+            let mut b = TrayIconBuilder::with_id(APP).tooltip("Bluebatt");
+            if let Some(i) = app.default_window_icon() {
+                b = b.icon(i.clone());
+            }
+            b.build(app)?;
+        }
+    }
     Ok(())
 }
 
@@ -242,19 +291,10 @@ fn update_tray_main(app: &AppHandle, devices: &[(String, Device)]) -> tauri::Res
         show(app, id, Some(*b), d.kind, &label(d, *b))?;
         keep.push(id.to_string());
     }
-    // The app's own icon with the menu, made after the first battery icon so that one keeps the
-    // icon number Windows already shows on the taskbar; Windows puts this new one behind the ^.
-    let app_tray = match app.tray_by_id(APP) {
-        Some(t) => t,
-        None => {
-            let mut b = TrayIconBuilder::with_id(APP).tooltip("Bluebatt");
-            if let Some(i) = app.default_window_icon() {
-                b = b.icon(i.clone());
-            }
-            b.build(app)?
-        }
-    };
-    app_tray.set_menu(Some(menu.clone()))?;
+    // Made by `create_in_slot` with the first battery icon.
+    if let Some(t) = app.tray_by_id(APP) {
+        t.set_menu(Some(menu.clone()))?;
+    }
     // Hide icons that were shown last time but not now. Hidden, not removed: Windows remembers
     // "always show" per icon number, and a re-created icon would get a new number and be hidden
     // behind the ^ arrow again when the device comes back.
@@ -320,12 +360,14 @@ fn overlay_size(icons: usize) -> LogicalSize<f64> {
     LogicalSize::new(icons.max(1) as f64 * SLOT, SLOT)
 }
 
-/// "1" when the option is on, in the app config dir.
+/// A file in the app config dir.
+fn config_file(app: &AppHandle, name: &str) -> Option<std::path::PathBuf> {
+    app.path().app_config_dir().ok().map(|d| d.join(name))
+}
+
+/// "1" when the option is on.
 fn state_file(app: &AppHandle) -> Option<std::path::PathBuf> {
-    app.path()
-        .app_config_dir()
-        .ok()
-        .map(|d| d.join("overlay.txt"))
+    config_file(app, "overlay.txt")
 }
 
 fn load_overlay_on(app: &AppHandle) -> bool {
@@ -671,6 +713,16 @@ mod id_tests {
             .map(|(id, _)| id)
             .collect();
         assert_eq!(ids, ["dev_Dual_Sense", "dev_Mouse", "dev_Dual_Sense_2"]);
+    }
+
+    #[test]
+    fn slots_keep_first_seen_order() {
+        use super::slot_of;
+        let mut s = vec!["dev_A".to_string()];
+        assert_eq!(slot_of(&mut s, "dev_B"), (1, true));
+        assert_eq!(slot_of(&mut s, "dev_A"), (0, false));
+        assert_eq!(slot_of(&mut s, "dev_B"), (1, false));
+        assert_eq!(s, ["dev_A", "dev_B"]);
     }
 
     #[test]
