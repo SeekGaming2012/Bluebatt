@@ -7,7 +7,7 @@
   /* See-through window pinned to the second taskbar; looks like its tray. */
   html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; cursor: default; user-select: none; }
   body { display: flex; }
-  /* Like the tray: icons half the size of square slots (SLOT in main.rs). Sized from the window
+  /* Like the tray: icons half the size of square slots (SLOT in overlay.rs). Sized from the window
      height, not px: Rust sizes the window in physical pixels, and the webview's own scale can go
      stale (seen as shrunk icons after a game changed the display mode). */
   .slot { width: 100vh; height: 100vh; display: flex; align-items: center; justify-content: center; }
