@@ -2,7 +2,7 @@
 //! battery icon: a rounded outline with a nub on the right and, inside it after a small gap, a
 //! rounded bar filled up to the percentage. Green above 60%, yellow
 //! at 15-60%, red below 15%. Above it a top
-//! row with a keyboard, mouse or headset pictogram (when the type is known) on the left and the
+//! row with a keyboard, mouse, headset or gamepad pictogram (when the type is known) on the left and the
 //! percentage on the right, so several icons can be told apart.
 
 use crate::battery::Kind;
@@ -36,6 +36,7 @@ fn glyph(kind: Kind) -> &'static [&'static str] {
         Kind::Keyboard => &["#.#.#", ".....", ".#.#.", ".....", "#####"],
         Kind::Mouse => &["##.##", "#...#", "#...#", "#...#", ".###."],
         Kind::Headset => &[".###.", "#...#", "#...#", "##.##", "##.##"],
+        Kind::Gamepad => &[".....", "#####", "#.#.#", "#####", "#...#"],
     }
 }
 
@@ -207,7 +208,7 @@ mod tests {
 
     #[test]
     fn number_sits_next_to_the_pictogram() {
-        for k in [Kind::Keyboard, Kind::Mouse, Kind::Headset] {
+        for k in [Kind::Keyboard, Kind::Mouse, Kind::Headset, Kind::Gamepad] {
             for p in [5, 30, 90, 100] {
                 let px = render(Some(p), Some(k));
                 // Pictogram in blocks 0..5, gap column at block 5 stays empty in the top row.

@@ -5,6 +5,7 @@ pub enum Kind {
     Keyboard,
     Mouse,
     Headset,
+    Gamepad,
 }
 
 impl Kind {
@@ -18,6 +19,8 @@ impl Kind {
             Some(Kind::Mouse)
         } else if has(&["headset", "headphone"]) {
             Some(Kind::Headset)
+        } else if has(&["controller", "gamepad", "dualsense"]) {
+            Some(Kind::Gamepad)
         } else {
             None
         }
@@ -125,6 +128,7 @@ mod linux {
                 .and_then(|i| match i.as_str() {
                     "input-keyboard" => Some(Kind::Keyboard),
                     "input-mouse" => Some(Kind::Mouse),
+                    "input-gaming" => Some(Kind::Gamepad),
                     i if i.starts_with("audio-") => Some(Kind::Headset),
                     _ => None,
                 })
@@ -308,21 +312,25 @@ mod win {
     }
 
     /// Classic Class of Device: major 4 = audio/video; major 5 = peripheral, where minor bits 4-5
-    /// are 1 = keyboard, 2 = pointing device.
+    /// are 1 = keyboard, 2 = pointing device, and bits 0-3 are 1 = joystick, 2 = gamepad.
     pub(super) fn cod_kind(major: Option<u16>, minor: Option<u16>) -> Option<Kind> {
-        match (major?, minor.unwrap_or(0) >> 4 & 3) {
-            (4, _) => Some(Kind::Headset),
-            (5, 1) => Some(Kind::Keyboard),
-            (5, 2) => Some(Kind::Mouse),
+        let minor = minor.unwrap_or(0);
+        match (major?, minor >> 4 & 3, minor & 0xF) {
+            (4, _, _) => Some(Kind::Headset),
+            (5, 1, _) => Some(Kind::Keyboard),
+            (5, 2, _) => Some(Kind::Mouse),
+            (5, _, 1 | 2) => Some(Kind::Gamepad),
             _ => None,
         }
     }
 
-    /// LE appearance: category 15 = HID (sub 1 keyboard, 2 mouse); 33 audio sink, 37 wearable audio.
+    /// LE appearance: category 15 = HID (sub 1 keyboard, 2 mouse, 3 joystick, 4 gamepad);
+    /// 33 audio sink, 37 wearable audio.
     pub(super) fn le_kind(category: Option<u16>, sub: Option<u16>) -> Option<Kind> {
         match (category?, sub.unwrap_or(0)) {
             (15, 1) => Some(Kind::Keyboard),
             (15, 2) => Some(Kind::Mouse),
+            (15, 3 | 4) => Some(Kind::Gamepad),
             (33 | 37, _) => Some(Kind::Headset),
             _ => None,
         }
@@ -466,6 +474,7 @@ mod tests {
             ("MX Master Mouse", Some(Kind::Mouse)),
             ("Arctis Headset", Some(Kind::Headset)),
             ("WH-1000XM4 Headphones", Some(Kind::Headset)),
+            ("DualSense Wireless Controller", Some(Kind::Gamepad)),
             ("Galaxy Buds", None),
         ] {
             assert_eq!(Kind::from_name(n), k, "{n}");
@@ -492,7 +501,7 @@ mod tests {
         assert_eq!(cod_kind(Some(4), Some(1)), Some(Kind::Headset));
         assert_eq!(cod_kind(Some(5), Some(0x10)), Some(Kind::Keyboard));
         assert_eq!(cod_kind(Some(5), Some(0x20)), Some(Kind::Mouse));
-        assert_eq!(cod_kind(Some(5), Some(2)), None); // gamepad
+        assert_eq!(cod_kind(Some(5), Some(2)), Some(Kind::Gamepad)); // DualSense
         assert_eq!(cod_kind(None, None), None);
         assert_eq!(le_kind(Some(15), Some(1)), Some(Kind::Keyboard));
         assert_eq!(le_kind(Some(15), Some(2)), Some(Kind::Mouse));
