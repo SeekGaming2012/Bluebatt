@@ -324,7 +324,6 @@ mod tests {
         let d = |name: &str| Device {
             name: name.into(),
             battery: Some(50),
-            connected: true,
             kind: None,
         };
         let (a, b, c) = (d("Pad"), d("Mouse"), d("Keys"));

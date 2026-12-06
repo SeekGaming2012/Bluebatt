@@ -30,24 +30,23 @@ impl Kind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Device {
     pub name: String,
+    /// None when disconnected (a kept value would be stale) or when nothing reports one.
     pub battery: Option<u8>,
-    pub connected: bool,
     /// None when the type is unknown.
     pub kind: Option<Kind>,
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
 pub fn read_devices() -> Vec<Device> {
-    let d = |name: &str, battery, connected, kind| Device {
+    let d = |name: &str, battery, kind| Device {
         name: name.into(),
         battery,
-        connected,
         kind: Some(kind),
     };
     vec![
-        d("Demo Headphones", Some(82), true, Kind::Headset),
-        d("Demo Mouse", Some(18), true, Kind::Mouse),
-        d("Demo Keyboard", None, false, Kind::Keyboard),
+        d("Demo Headphones", Some(82), Kind::Headset),
+        d("Demo Mouse", Some(18), Kind::Mouse),
+        d("Demo Keyboard", None, Kind::Keyboard),
     ]
 }
 
@@ -121,7 +120,8 @@ mod linux {
             let battery = ifaces
                 .get("org.bluez.Battery1")
                 .and_then(|p| get(p, "Percentage"))
-                .and_then(|v| u8::try_from(v).ok());
+                .and_then(|v| u8::try_from(v).ok())
+                .filter(|_| connected);
             // BlueZ's freedesktop icon name, e.g. "input-keyboard", "audio-headset".
             let kind = get(dev, "Icon")
                 .and_then(|v| String::try_from(v).ok())
@@ -136,7 +136,6 @@ mod linux {
             out.push(Device {
                 name,
                 battery,
-                connected,
                 kind,
             });
         }
@@ -243,13 +242,16 @@ mod win {
                 let name = info.Name().map(|n| n.to_string()).unwrap_or_default();
                 let p = info.Properties().ok();
                 let get = |key: &str| p.as_ref().and_then(|p| p.Lookup(&HSTRING::from(key)).ok());
-                let mut battery = get(BATTERY_PROP)
-                    .and_then(|o| o.cast::<IReference<u8>>().ok())
-                    .and_then(|r| r.Value().ok());
                 let connected = get(CONNECTED_PROP)
                     .and_then(|o| o.cast::<IReference<bool>>().ok())
                     .and_then(|r| r.Value().ok())
                     .unwrap_or(false);
+                // A disconnected device may keep its last value: stale, so none. Dropped before
+                // `dedupe`, so a connected twin entry with a value wins.
+                let mut battery = get(BATTERY_PROP)
+                    .and_then(|o| o.cast::<IReference<u8>>().ok())
+                    .and_then(|r| r.Value().ok())
+                    .filter(|_| connected);
                 let u16_prop = |key: &str| {
                     get(key)
                         .and_then(|o| o.cast::<IReference<u16>>().ok())
@@ -281,7 +283,6 @@ mod win {
                     kind: kind.or_else(|| Kind::from_name(&name)),
                     name,
                     battery,
-                    connected,
                 };
                 (container, device)
             })
@@ -527,7 +528,6 @@ mod tests {
         let d = |name: &str, battery| Device {
             name: name.into(),
             battery,
-            connected: true,
             kind: None,
         };
         let (a, b) = (Some(GUID::from_u128(1)), Some(GUID::from_u128(2)));

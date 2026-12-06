@@ -192,7 +192,7 @@ fn update_tray_main(app: &AppHandle, devices: &[(String, Device)]) -> tauri::Res
     // Devices without a battery value (disconnected, or reporting nothing) get no icon or line.
     let devices: Vec<(&String, &Device, u8)> = devices
         .iter()
-        .filter_map(|(id, d)| Some((id, d, d.battery.filter(|_| d.connected)?)))
+        .filter_map(|(id, d)| Some((id, d, d.battery?)))
         .collect();
 
     let menu = Menu::new(app)?;
@@ -323,11 +323,11 @@ fn restore_order(app: &AppHandle) {
 }
 
 /// Alert texts for devices that just dropped below LOW: once per drop, re-armed when the
-/// device is back at LOW or above. A disconnected device's value may be stale: it counts as none.
+/// device is back at LOW or above.
 fn low_alerts(devices: &[(String, Device)], notified: &mut HashSet<String>) -> Vec<String> {
     let mut out = Vec::new();
     for (id, d) in devices {
-        match d.battery.filter(|_| d.connected) {
+        match d.battery {
             Some(b) if b < LOW => {
                 if notified.insert(id.clone()) {
                     out.push(format!("{} is at {b}%", d.name));
@@ -413,7 +413,6 @@ mod id_tests {
         let d = |name: &str| Device {
             name: name.into(),
             battery: Some(10),
-            connected: true,
             kind: None,
         };
         let ids: Vec<String> = with_ids(vec![d("Dual Sense"), d("Mouse"), d("Dual Sense")])
@@ -448,17 +447,14 @@ mod id_tests {
     fn low_alert_once_per_drop() {
         use super::low_alerts;
         let mut notified = Default::default();
-        let mut at_conn = |battery, connected| {
+        let mut at = |battery| {
             let d = Device {
                 name: "Pad".into(),
                 battery,
-                connected,
                 kind: None,
             };
             low_alerts(&[("dev_Pad".into(), d)], &mut notified).len()
         };
-        assert_eq!(at_conn(Some(10), false), 0); // switched off: stale value, no alert
-        let mut at = |battery| at_conn(battery, true);
         assert_eq!(at(Some(14)), 1);
         assert_eq!(at(Some(14)), 0); // already told
         assert_eq!(at(None), 0); // no value for a while: changes nothing
