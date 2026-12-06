@@ -32,8 +32,7 @@ use tauri_plugin_notification::NotificationExt;
 const POLL: Duration = Duration::from_secs(10);
 
 fn label(d: &Device, battery: u8) -> String {
-    let state = if d.connected { "" } else { " (disconnected)" };
-    format!("{}: {battery}%{state}", d.name)
+    format!("{}: {battery}%", d.name)
 }
 
 /// auto-launch writes `Exec=<path>` unquoted, which is invalid for paths with spaces or `'`.
@@ -193,7 +192,7 @@ fn update_tray_main(app: &AppHandle, devices: &[(String, Device)]) -> tauri::Res
     // Devices without a battery value (disconnected, or reporting nothing) get no icon or line.
     let devices: Vec<(&String, &Device, u8)> = devices
         .iter()
-        .filter_map(|(id, d)| Some((id, d, d.battery?)))
+        .filter_map(|(id, d)| Some((id, d, d.battery.filter(|_| d.connected)?)))
         .collect();
 
     let menu = Menu::new(app)?;
