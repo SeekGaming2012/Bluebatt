@@ -22,7 +22,7 @@ use tauri::{
     image::Image,
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::TrayIconBuilder,
-    AppHandle, RunEvent,
+    AppHandle, Manager, RunEvent,
 };
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_notification::NotificationExt;
@@ -162,6 +162,7 @@ fn show(
             // Windows puts a new tray icon left of the others; a hidden one keeps its slot.
             // Only after a successful build, or a retry would list the id twice.
             ORDER.lock().unwrap().insert(0, id.to_string());
+            save_order(app, id);
             return Ok(());
         }
     };
@@ -191,7 +192,7 @@ fn update_tray_main(app: &AppHandle, devices: &[(String, Device)]) -> tauri::Res
     // Devices without a battery value (disconnected, or reporting nothing) get no icon or line.
     let devices: Vec<(&String, &Device, u8)> = devices
         .iter()
-        .filter_map(|(id, d)| Some((id, d, d.battery.filter(|_| d.connected)?)))
+        .filter_map(|(id, d)| Some((id, d, d.battery?)))
         .collect();
 
     let menu = Menu::new(app)?;
@@ -261,12 +262,21 @@ fn update_tray_main(app: &AppHandle, devices: &[(String, Device)]) -> tauri::Res
     // behind the ^ arrow again when the device comes back.
     let before = std::mem::replace(&mut *SHOWN.lock().unwrap(), keep.clone());
     for id in before.iter().filter(|id| !keep.contains(id)) {
-        if let Some(t) = app.tray_by_id(id) {
-            let _ = t.set_visible(false);
-        }
+        hide(app, id);
     }
     update_overlay(app, &devices);
     Ok(())
+}
+
+/// Before the taskbar exists (at login) hiding fails: keep the icon in SHOWN and redraw on the
+/// next poll, so it is hidden once the taskbar is there instead of staying as a blank icon.
+fn hide(app: &AppHandle, id: &str) {
+    if let Some(t) = app.tray_by_id(id) {
+        if t.set_visible(false).is_err() {
+            SHOWN.lock().unwrap().push(id.to_string());
+            REDRAW.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 static SHOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -274,12 +284,50 @@ static SHOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Tray ids, newest created first: the order Windows shows them in, copied on the second taskbar.
 static ORDER: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// Windows keys a tray icon's "always show" setting by icon number, and tray-icon numbers icons
+/// in creation order. This file keeps device ids in the order their icons were first created, so
+/// the next start re-creates them (hidden) in that order and each device gets its number back.
+/// shortcut: never pruned, an unpaired device keeps a hidden icon; delete the file to reset.
+fn order_file(app: &AppHandle) -> Option<std::path::PathBuf> {
+    app.path()
+        .app_config_dir()
+        .ok()
+        .map(|d| d.join("tray_order.txt"))
+}
+
+/// The file's text with `id` added at the end; None if it is already there or is the empty icon.
+/// Append-only, so a restore that fails halfway never drops the ids after it.
+fn with_order_id(saved: &str, id: &str) -> Option<String> {
+    (id != MAIN && !saved.lines().any(|l| l == id)).then(|| format!("{saved}{id}\n"))
+}
+
+fn save_order(app: &AppHandle, id: &str) {
+    let Some(p) = order_file(app) else { return };
+    let saved = std::fs::read_to_string(&p).unwrap_or_default();
+    if let Some(text) = with_order_id(&saved, id) {
+        let _ = std::fs::create_dir_all(p.parent().unwrap());
+        let _ = std::fs::write(p, text);
+    }
+}
+
+/// Runs after the first `update_tray`, so the empty and app icons keep numbers 1 and 2 as before.
+fn restore_order(app: &AppHandle) {
+    let Some(saved) = order_file(app).and_then(|p| std::fs::read_to_string(p).ok()) else {
+        return;
+    };
+    for id in saved.lines().filter(|id| !id.is_empty()) {
+        if app.tray_by_id(id).is_none() && show(app, id, None, None, "").is_ok() {
+            hide(app, id);
+        }
+    }
+}
+
 /// Alert texts for devices that just dropped below LOW: once per drop, re-armed when the
-/// device is back at LOW or above. A disconnected device's value may be stale: it counts as none.
+/// device is back at LOW or above.
 fn low_alerts(devices: &[(String, Device)], notified: &mut HashSet<String>) -> Vec<String> {
     let mut out = Vec::new();
     for (id, d) in devices {
-        match d.battery.filter(|_| d.connected) {
+        match d.battery {
             Some(b) if b < LOW => {
                 if notified.insert(id.clone()) {
                     out.push(format!("{} is at {b}%", d.name));
@@ -308,6 +356,8 @@ fn main() {
             let handle = app.handle().clone();
             // Give Quit/Refresh a menu before the first (possibly slow) poll finishes.
             update_tray(&handle, vec![]);
+            let h = handle.clone();
+            let _ = handle.run_on_main_thread(move || restore_order(&h));
             OVERLAY_ON.store(load_overlay_on(&handle), Ordering::Relaxed);
             overlay_loop(handle.clone());
             thread::spawn(move || {
@@ -363,7 +413,6 @@ mod id_tests {
         let d = |name: &str| Device {
             name: name.into(),
             battery: Some(10),
-            connected: true,
             kind: None,
         };
         let ids: Vec<String> = with_ids(vec![d("Dual Sense"), d("Mouse"), d("Dual Sense")])
@@ -383,20 +432,29 @@ mod id_tests {
     }
 
     #[test]
+    fn order_file_appends_new_device_ids_once() {
+        use super::{with_order_id, MAIN};
+        assert_eq!(with_order_id("", "dev_Pad").as_deref(), Some("dev_Pad\n"));
+        assert_eq!(
+            with_order_id("dev_Pad\n", "dev_Keys").as_deref(),
+            Some("dev_Pad\ndev_Keys\n")
+        );
+        assert_eq!(with_order_id("dev_Pad\ndev_Keys\n", "dev_Pad"), None); // restored, not re-added
+        assert_eq!(with_order_id("dev_Pad\n", MAIN), None); // the empty icon is always first anyway
+    }
+
+    #[test]
     fn low_alert_once_per_drop() {
         use super::low_alerts;
         let mut notified = Default::default();
-        let mut at_conn = |battery, connected| {
+        let mut at = |battery| {
             let d = Device {
                 name: "Pad".into(),
                 battery,
-                connected,
                 kind: None,
             };
             low_alerts(&[("dev_Pad".into(), d)], &mut notified).len()
         };
-        assert_eq!(at_conn(Some(10), false), 0); // switched off: stale value, no alert
-        let mut at = |battery| at_conn(battery, true);
         assert_eq!(at(Some(14)), 1);
         assert_eq!(at(Some(14)), 0); // already told
         assert_eq!(at(None), 0); // no value for a while: changes nothing
