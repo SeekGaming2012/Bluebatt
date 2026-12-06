@@ -22,7 +22,7 @@ use tauri::{
     image::Image,
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::TrayIconBuilder,
-    AppHandle, RunEvent,
+    AppHandle, Manager, RunEvent,
 };
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_notification::NotificationExt;
@@ -162,6 +162,7 @@ fn show(
             // Windows puts a new tray icon left of the others; a hidden one keeps its slot.
             // Only after a successful build, or a retry would list the id twice.
             ORDER.lock().unwrap().insert(0, id.to_string());
+            save_order(app, id);
             return Ok(());
         }
     };
@@ -274,6 +275,46 @@ static SHOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Tray ids, newest created first: the order Windows shows them in, copied on the second taskbar.
 static ORDER: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// Windows keys a tray icon's "always show" setting by icon number, and tray-icon numbers icons
+/// in creation order. This file keeps device ids in the order their icons were first created, so
+/// the next start re-creates them (hidden) in that order and each device gets its number back.
+/// shortcut: never pruned, an unpaired device keeps a hidden icon; delete the file to reset.
+fn order_file(app: &AppHandle) -> Option<std::path::PathBuf> {
+    app.path()
+        .app_config_dir()
+        .ok()
+        .map(|d| d.join("tray_order.txt"))
+}
+
+/// The file's text with `id` added at the end; None if it is already there or is the empty icon.
+/// Append-only, so a restore that fails halfway never drops the ids after it.
+fn with_order_id(saved: &str, id: &str) -> Option<String> {
+    (id != MAIN && !saved.lines().any(|l| l == id)).then(|| format!("{saved}{id}\n"))
+}
+
+fn save_order(app: &AppHandle, id: &str) {
+    let Some(p) = order_file(app) else { return };
+    let saved = std::fs::read_to_string(&p).unwrap_or_default();
+    if let Some(text) = with_order_id(&saved, id) {
+        let _ = std::fs::create_dir_all(p.parent().unwrap());
+        let _ = std::fs::write(p, text);
+    }
+}
+
+/// Runs after the first `update_tray`, so the empty and app icons keep numbers 1 and 2 as before.
+fn restore_order(app: &AppHandle) {
+    let Some(saved) = order_file(app).and_then(|p| std::fs::read_to_string(p).ok()) else {
+        return;
+    };
+    for id in saved.lines().filter(|id| !id.is_empty()) {
+        if app.tray_by_id(id).is_none() && show(app, id, None, None, "").is_ok() {
+            if let Some(t) = app.tray_by_id(id) {
+                let _ = t.set_visible(false);
+            }
+        }
+    }
+}
+
 /// Alert texts for devices that just dropped below LOW: once per drop, re-armed when the
 /// device is back at LOW or above. A disconnected device's value may be stale: it counts as none.
 fn low_alerts(devices: &[(String, Device)], notified: &mut HashSet<String>) -> Vec<String> {
@@ -308,6 +349,8 @@ fn main() {
             let handle = app.handle().clone();
             // Give Quit/Refresh a menu before the first (possibly slow) poll finishes.
             update_tray(&handle, vec![]);
+            let h = handle.clone();
+            let _ = handle.run_on_main_thread(move || restore_order(&h));
             OVERLAY_ON.store(load_overlay_on(&handle), Ordering::Relaxed);
             overlay_loop(handle.clone());
             thread::spawn(move || {
@@ -380,6 +423,18 @@ mod id_tests {
         assert_eq!(tray_tip(&"a".repeat(200)).len(), 127);
         // 63 emoji = 126 units; a 64th would make 128.
         assert_eq!(tray_tip(&"🎮".repeat(70)).chars().count(), 63);
+    }
+
+    #[test]
+    fn order_file_appends_new_device_ids_once() {
+        use super::{with_order_id, MAIN};
+        assert_eq!(with_order_id("", "dev_Pad").as_deref(), Some("dev_Pad\n"));
+        assert_eq!(
+            with_order_id("dev_Pad\n", "dev_Keys").as_deref(),
+            Some("dev_Pad\ndev_Keys\n")
+        );
+        assert_eq!(with_order_id("dev_Pad\ndev_Keys\n", "dev_Pad"), None); // restored, not re-added
+        assert_eq!(with_order_id("dev_Pad\n", MAIN), None); // the empty icon is always first anyway
     }
 
     #[test]
