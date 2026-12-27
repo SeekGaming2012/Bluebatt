@@ -410,9 +410,15 @@ mod win {
         with_timeout(path.to_string(), move || read_dualsense(&path))
     }
 
+    /// HID paths already switched to full reports: feature report 0x05 is sent once per connection,
+    /// not every poll.
+    static SWITCHED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
     /// Over Bluetooth the DualSense sends short reports (0x01, no battery) until feature report
     /// 0x05 is read; then it streams full 0x31 reports (Steam and SDL switch it the same way).
     fn read_dualsense(path: &HSTRING) -> Option<u8> {
+        let key = path.to_string();
+        let switched = SWITCHED.lock().unwrap().contains(&key);
         let h = unsafe {
             CreateFileW(
                 path,
@@ -427,8 +433,11 @@ mod win {
         .ok()?;
         let mut feature = [0u8; 256];
         feature[0] = 0x05;
-        let mut battery = None;
-        if unsafe { HidD_GetFeature(h, feature.as_mut_ptr().cast(), feature.len() as u32) } {
+        // Some(level) once a full report arrived.
+        let mut full = None;
+        if switched
+            || unsafe { HidD_GetFeature(h, feature.as_mut_ptr().cast(), feature.len() as u32) }
+        {
             let mut buf = [0u8; 128];
             // Short reports from before the switch may still be queued.
             for _ in 0..20 {
@@ -437,13 +446,20 @@ mod win {
                     break;
                 }
                 if buf[0] == 0x31 && n > 54 {
-                    battery = dualsense_level(buf[54]);
+                    full = Some(dualsense_level(buf[54]));
                     break;
                 }
             }
         }
         let _ = unsafe { CloseHandle(h) };
-        battery
+        let mut list = SWITCHED.lock().unwrap();
+        match full {
+            Some(_) if !switched => list.push(key),
+            Some(_) => {}
+            // Reconnected (back to short reports) or gone: switch it again next poll.
+            None => list.retain(|k| *k != key),
+        }
+        full.flatten()
     }
 
     /// Input report status byte: low nibble = level in tenths, high nibble = state
