@@ -161,7 +161,8 @@ fn show(
 }
 
 /// Tray ids in the order their icons are created, saved in `trays.txt`; loaded on first use.
-static SLOTS: Mutex<Option<Vec<String>>> = Mutex::new(None);
+/// The flag is false when the file existed but could not be read: then it is never overwritten.
+static SLOTS: Mutex<Option<(Vec<String>, bool)>> = Mutex::new(None);
 
 /// Index of `id` in `slots`, appended if new (true when it was).
 fn slot_of(slots: &mut Vec<String>, id: &str) -> (usize, bool) {
@@ -174,48 +175,62 @@ fn slot_of(slots: &mut Vec<String>, id: &str) -> (usize, bool) {
     }
 }
 
+/// The tray ids to build, in order, so that slot `n` exists: every missing slot up to `n`, with
+/// the app icon right after slot 0. `exists` says whether a tray id is already built.
+fn build_order(slots: &[String], n: usize, exists: impl Fn(&str) -> bool) -> Vec<&str> {
+    let mut out = Vec::new();
+    for (i, s) in slots[..=n].iter().enumerate() {
+        if !exists(s) {
+            out.push(s.as_str());
+        }
+        if i == 0 && !exists(APP) {
+            out.push(APP);
+        }
+    }
+    out
+}
+
 /// Windows keys "show on taskbar" on exe path + icon number, and tray-icon numbers icons in
 /// creation order. So icons are always created in the saved slot order (earlier slots not shown
 /// yet become hidden placeholders) and each device keeps its number and setting across restarts.
-/// The app icon always comes right after slot 0.
 /// shortcut: the list only grows, so every device ever seen before `id` gets a hidden icon;
 /// add a way to forget devices if that list ever gets long.
 fn create_in_slot(app: &AppHandle, id: &str, img: Image<'static>, tip: &str) -> tauri::Result<()> {
     let file = config_file(app, "trays.txt");
     let mut guard = SLOTS.lock().unwrap();
-    let slots = guard.get_or_insert_with(|| {
-        file.as_ref()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .map(|s| s.lines().map(String::from).collect())
-            .unwrap_or_default()
-    });
+    let (slots, save) =
+        guard.get_or_insert_with(|| match file.as_ref().map(std::fs::read_to_string) {
+            Some(Ok(s)) => (s.lines().map(String::from).collect(), true),
+            Some(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => (vec![], true),
+            // Locked (e.g. by antivirus at login) or bad bytes: overwriting it would lose the order.
+            _ => (vec![], false),
+        });
     let (n, new) = slot_of(slots, id);
-    if let (true, Some(p)) = (new, &file) {
+    if let (true, true, Some(p)) = (new, *save, &file) {
         let _ = std::fs::create_dir_all(p.parent().unwrap());
         let _ = std::fs::write(p, slots.join("\n"));
     }
-    for (i, s) in slots[..=n].iter().enumerate() {
-        if app.tray_by_id(s).is_none() {
-            let b = TrayIconBuilder::with_id(s);
-            if i == n {
-                // Built with its picture: before the taskbar exists (at login) updates fail, and
-                // tray-icon re-adds the icon from what it was built with once the taskbar appears.
-                b.icon(img.clone()).tooltip(tip).build(app)?;
-            } else {
-                b.build(app)?.set_visible(false)?;
-            }
-            // Windows puts a new tray icon left of the others; a hidden one keeps its slot.
-            // Only after a successful build, or a retry would list the id twice.
-            ORDER.lock().unwrap().insert(0, s.clone());
-        }
-        if i == 0 && app.tray_by_id(APP).is_none() {
+    for s in build_order(slots, n, |s| app.tray_by_id(s).is_some()) {
+        let b = TrayIconBuilder::with_id(s);
+        if s == APP {
             // The app's own icon, carrying the menu; Windows puts it behind the ^.
-            let mut b = TrayIconBuilder::with_id(APP).tooltip("Bluebatt");
+            let mut b = b.tooltip("Bluebatt");
             if let Some(i) = app.default_window_icon() {
                 b = b.icon(i.clone());
             }
             b.build(app)?;
+            continue;
         }
+        if s == id {
+            // Built with its picture: before the taskbar exists (at login) updates fail, and
+            // tray-icon re-adds the icon from what it was built with once the taskbar appears.
+            b.icon(img.clone()).tooltip(tip).build(app)?;
+        } else {
+            b.build(app)?.set_visible(false)?;
+        }
+        // Windows puts a new tray icon left of the others; a hidden one keeps its slot.
+        // Only after a successful build, or a retry would list the id twice.
+        ORDER.lock().unwrap().insert(0, s.to_string());
     }
     Ok(())
 }
@@ -723,6 +738,22 @@ mod id_tests {
         assert_eq!(slot_of(&mut s, "dev_A"), (0, false));
         assert_eq!(slot_of(&mut s, "dev_B"), (1, false));
         assert_eq!(s, ["dev_A", "dev_B"]);
+    }
+
+    /// Windows ties "show on taskbar" to creation order: one shifted icon moves every setting.
+    #[test]
+    fn icons_built_in_slot_order_with_app_after_first() {
+        use super::build_order;
+        let slots = ["main", "dev_A", "dev_B"].map(String::from);
+        assert_eq!(
+            build_order(&slots, 2, |_| false),
+            ["main", "app", "dev_A", "dev_B"]
+        );
+        assert_eq!(build_order(&slots, 0, |_| false), ["main", "app"]);
+        // Already built ones are skipped; earlier missing slots become placeholders.
+        let built = |s: &str| s == "main" || s == "app";
+        assert_eq!(build_order(&slots, 2, built), ["dev_A", "dev_B"]);
+        assert_eq!(build_order(&slots, 1, built), ["dev_A"]);
     }
 
     #[test]
