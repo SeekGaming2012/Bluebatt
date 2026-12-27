@@ -84,6 +84,15 @@ fn in_rrect(px: f32, py: f32, (x0, y0, x1, y1): Rect, r: f32) -> bool {
     dx * dx + dy * dy <= r * r
 }
 
+/// Fill colour for a battery level.
+pub fn color(percent: u8) -> [u8; 3] {
+    match percent {
+        p if p > 60 => GREEN,
+        p if p >= LOW => YELLOW,
+        _ => RED,
+    }
+}
+
 /// Returns SIZE*SIZE*4 RGBA bytes. A `None` percent draws an empty battery.
 /// Top row: pictogram on the left, percentage on the right; battery underneath.
 pub fn render(percent: Option<u8>, kind: Option<Kind>) -> Vec<u8> {
@@ -101,11 +110,7 @@ pub fn render(percent: Option<u8>, kind: Option<Kind>) -> Vec<u8> {
     });
     let fill = down((FILL.0, FILL.1, FILL.0 + fill_w - 1.0, FILL.3), dy);
     let fill_r = (fill_w / 2.0).min(1.5);
-    let fill_color = match percent {
-        Some(p) if p > 60 => GREEN,
-        Some(p) if p >= LOW => YELLOW,
-        _ => RED,
-    };
+    let fill_color = color(percent.unwrap_or(0));
 
     // 4x4 supersampling per pixel for smooth corners.
     const SS: usize = 4;
