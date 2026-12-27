@@ -17,7 +17,7 @@ use std::{
 use tauri::{
     image::Image,
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
-    tray::TrayIconBuilder,
+    tray::{TrayIcon, TrayIconBuilder},
     webview::PageLoadEvent,
     AppHandle, LogicalSize, Manager, PhysicalPosition, PhysicalSize, RunEvent, WebviewUrl,
     WebviewWindowBuilder, WindowEvent,
@@ -153,12 +153,47 @@ fn show(
         Some(t) => t,
         None => return create_in_slot(app, id, img, &tip),
     };
-    // It may have been hidden when the device went away.
-    tray.set_visible(true)?;
-    tray.set_icon(Some(img))?;
-    tray.set_tooltip(Some(tip))?;
-    Ok(())
+    on_icon(&tray, || {
+        // It may have been hidden when the device went away.
+        tray.set_visible(true)?;
+        tray.set_icon(Some(img.clone()))?;
+        tray.set_tooltip(Some(&tip))
+    })
 }
+
+/// Changes a tray icon; if the tray refuses, adds the icon again and tries once more.
+fn on_icon(tray: &TrayIcon, change: impl Fn() -> tauri::Result<()>) -> tauri::Result<()> {
+    change().or_else(|_| {
+        add_again(tray);
+        // That can bring Explorer's taskbar to the front, which accepts the other icons even if
+        // Smooth would not: the next poll looks again.
+        REDRAW.store(true, Ordering::Relaxed);
+        change()
+    })
+}
+
+/// Has a tray icon register itself again, as programs do for a new taskbar. Smooth refuses changes
+/// to icons it did not see being added: Explorer's hidden taskbar gets in front of it for up to 2 s,
+/// e.g. while Bluebatt starts, and icons added then go there.
+#[cfg(windows)]
+fn add_again(tray: &TrayIcon) {
+    use windows::{
+        core::w,
+        Win32::{
+            Foundation::HWND,
+            UI::WindowsAndMessaging::{RegisterWindowMessageW, SendMessageW},
+        },
+    };
+    if let Ok(h) = tray.with_inner_tray_icon(|t| t.window_handle() as isize) {
+        unsafe {
+            let msg = RegisterWindowMessageW(w!("TaskbarCreated"));
+            SendMessageW(HWND(h as _), msg, None, None);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn add_again(_: &TrayIcon) {}
 
 /// Tray ids in the order their icons are created, saved in `trays.txt`; loaded on first use.
 /// The flag is false when the file existed but could not be read: then it is never overwritten.
@@ -297,18 +332,22 @@ fn update_tray_main(app: &AppHandle, devices: &[(String, Device)]) -> tauri::Res
         None::<&str>,
     )?)?;
 
+    // An icon that fails must not hold up the others or the overlay.
+    let mut done = Ok(());
     let mut keep: Vec<String> = Vec::new();
     if devices.is_empty() {
-        show(app, MAIN, None, None, NO_DEVICES)?;
+        done = done.and(show(app, MAIN, None, None, NO_DEVICES));
         keep.push(MAIN.to_string());
     }
     for (id, d, b) in &devices {
-        show(app, id, Some(*b), d.kind, &label(d, *b))?;
+        done = done.and(show(app, id, Some(*b), d.kind, &label(d, *b)));
         keep.push(id.to_string());
     }
     // Made by `create_in_slot` with the first battery icon.
     if let Some(t) = app.tray_by_id(APP) {
-        t.set_menu(Some(menu.clone()))?;
+        done = done.and(t.set_menu(Some(menu.clone())));
+        // Nothing new, but it finds out whether the tray knows the icon with the menu.
+        done = done.and(on_icon(&t, || t.set_tooltip(Some("Bluebatt"))));
     }
     // Hide icons that were shown last time but not now. Hidden, not removed: Windows remembers
     // "always show" per icon number, and a re-created icon would get a new number and be hidden
@@ -320,7 +359,7 @@ fn update_tray_main(app: &AppHandle, devices: &[(String, Device)]) -> tauri::Res
         }
     }
     update_overlay(app, &devices);
-    Ok(())
+    done
 }
 
 static SHOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -904,8 +943,11 @@ fn overlay_loop(app: AppHandle) {
                 // Explorer can show its hidden taskbar for a moment, e.g. when tray icons are
                 // added: only two equal looks in a row count.
                 let now = custom_bar();
-                if seen.replace(now) == Some(now) {
-                    *CUSTOM_BAR.lock().unwrap() = Some(now);
+                if seen.replace(now) == Some(now)
+                    && CUSTOM_BAR.lock().unwrap().replace(now) != Some(now)
+                {
+                    // Has the next poll check that this bar knows the icons: see `add_again`.
+                    REDRAW.store(true, Ordering::Relaxed);
                 }
             }
             let a = app.clone();
