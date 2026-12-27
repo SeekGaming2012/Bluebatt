@@ -380,20 +380,16 @@ fn config_file(app: &AppHandle, name: &str) -> Option<std::path::PathBuf> {
     app.path().app_config_dir().ok().map(|d| d.join(name))
 }
 
-/// "1" when the option is on.
-fn state_file(app: &AppHandle) -> Option<std::path::PathBuf> {
-    config_file(app, "overlay.txt")
-}
-
+/// `overlay.txt` holds "1" when the option is on.
 fn load_overlay_on(app: &AppHandle) -> bool {
-    state_file(app)
+    config_file(app, "overlay.txt")
         .and_then(|p| std::fs::read_to_string(p).ok())
         .is_some_and(|s| s.starts_with('1'))
 }
 
 fn set_overlay_on(app: &AppHandle, on: bool) {
     OVERLAY_ON.store(on, Ordering::Relaxed);
-    if let Some(p) = state_file(app) {
+    if let Some(p) = config_file(app, "overlay.txt") {
         let _ = std::fs::create_dir_all(p.parent().unwrap());
         let _ = std::fs::write(p, if on { "1" } else { "0" });
     }
@@ -433,34 +429,34 @@ fn overlay_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
 
 /// Position and size for `icons` icons at the right end of the first non-main monitor's
 /// taskbar, left of its clock. None with one monitor, when that taskbar is not at the bottom,
-/// or while something is fullscreen there (Windows hides the taskbar then).
+/// or while something is fullscreen there (Windows hides the taskbar then; the panel hides too
+/// instead of moving to a third monitor).
 fn taskbar_spot(
     app: &AppHandle,
     icons: usize,
 ) -> Option<(PhysicalPosition<i32>, PhysicalSize<i32>)> {
     let main = app.primary_monitor().ok()??;
     let monitors = app.available_monitors().ok()?;
+    let m = monitors.iter().find(|m| m.position() != main.position())?;
+    if fullscreen_on(m) {
+        return None;
+    }
     let clock = CLOCK_WIDTH
         + if clock_shows_seconds() {
             SECONDS_WIDTH
         } else {
             0.0
         };
-    monitors
-        .iter()
-        .filter(|m| m.position() != main.position() && !fullscreen_on(m))
-        .find_map(|m| {
-            let work = m.work_area();
-            let work_bottom = work.position.y + work.size.height as i32;
-            spot_in_taskbar(
-                *m.position(),
-                *m.size(),
-                work_bottom,
-                m.scale_factor(),
-                clock,
-                icons,
-            )
-        })
+    let work = m.work_area();
+    let work_bottom = work.position.y + work.size.height as i32;
+    spot_in_taskbar(
+        *m.position(),
+        *m.size(),
+        work_bottom,
+        m.scale_factor(),
+        clock,
+        icons,
+    )
 }
 
 /// The geometry behind `taskbar_spot`, in physical pixels. The taskbar is the strip between
