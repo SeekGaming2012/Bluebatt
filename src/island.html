@@ -36,15 +36,17 @@
 <div id="island"></div>
 <script>
   const island = document.getElementById("island");
-  let last;
+  let last, any = false;
 
-  // Called from Rust with [[tooltip, pixels, percent or null, glyph, [r, g, b]], ...] in tray order.
+  // Called from Rust with [[tooltip, pixels, percent, glyph, [r, g, b]], ...] in tray order.
   function render(devices) {
-    island.innerHTML = devices.map(([, , percent, glyph, color]) => `<div class="device">
+    // One entry without a percent: nothing is connected, so the island leaves.
+    any = devices[0][2] !== null;
+    if (any) island.innerHTML = devices.map(([, , percent, glyph, color]) => `<div class="device">
       <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="11"/>
         <circle cx="12" cy="12" r="11" pathLength="100" transform="rotate(-90 12 12)"
-          style="stroke: rgb(${color}); stroke-dasharray: ${percent === 100 ? "none" : `${percent ?? 0} 100`}"/>
-        <text x="12" y="12">${glyph}</text></svg>${percent === null ? "–" : percent + "%"}</div>`).join("");
+          style="stroke: rgb(${color}); stroke-dasharray: ${percent === 100 ? "none" : `${percent} 100`}"/>
+        <text x="12" y="12">${glyph}</text></svg>${percent}%</div>`).join("");
     if (last) place(...last);
   }
 
@@ -55,7 +57,7 @@
     const unit = innerHeight / 100, width = island.offsetWidth / unit, screen = innerWidth / unit;
     x ??= screen - width - 12;
     // Like Smooth's own islands next to an open panel: it leaves when there is no room.
-    const fits = x + width + 8 <= screen;
+    const fits = any && x + width + 8 <= screen;
     // On whole pixels of the screen, or the edges and the text get blurred.
     const px = units => Math.round(units * unit * devicePixelRatio) / devicePixelRatio + "px";
     if (fits) island.style.transform = `translate(${px(x)}, ${px(middle - 20)})`;

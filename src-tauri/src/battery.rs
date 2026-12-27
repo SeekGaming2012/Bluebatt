@@ -280,7 +280,8 @@ mod win {
                 let device = Device {
                     kind: kind.or_else(|| Kind::from_name(&name)),
                     name,
-                    battery,
+                    // Windows can remember the level of a device that is off: no icon for that.
+                    battery: battery.filter(|_| connected),
                     connected,
                 };
                 (container, device)

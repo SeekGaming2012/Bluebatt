@@ -26,12 +26,11 @@ use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_notification::NotificationExt;
 
 // A read takes ~30 ms on Windows (one D-Bus call on Linux), and the tray is redrawn only on
-// changes, so poll often enough that a disconnected device disappears within 10 s.
+// changes, so poll often enough that an icon goes and comes back within 10 s of its device.
 const POLL: Duration = Duration::from_secs(10);
 
 fn label(d: &Device, battery: u8) -> String {
-    let state = if d.connected { "" } else { " (disconnected)" };
-    format!("{}: {battery}%{state}", d.name)
+    format!("{}: {battery}%", d.name)
 }
 
 /// auto-launch writes `Exec=<path>` unquoted, which is invalid for paths with spaces or `'`.
@@ -332,16 +331,27 @@ fn update_tray_main(app: &AppHandle, devices: &[(String, Device)]) -> tauri::Res
         None::<&str>,
     )?)?;
 
+    // Hide the icons that have nothing to show. Hidden, not removed: Windows remembers "always
+    // show" per icon number, and a re-created icon would get a new number and be hidden behind the
+    // ^ arrow again when the device comes back.
+    // An icon that goes or comes puts Explorer's taskbar in front within milliseconds, and Smooth
+    // misses what follows: so hide first, and all of them every time.
+    for id in ORDER.lock().unwrap().iter() {
+        let used = match id.as_str() {
+            MAIN => devices.is_empty(),
+            _ => devices.iter().any(|(i, ..)| *i == id),
+        };
+        if let (false, Some(t)) = (used, app.tray_by_id(id)) {
+            let _ = t.set_visible(false);
+        }
+    }
     // An icon that fails must not hold up the others or the overlay.
     let mut done = Ok(());
-    let mut keep: Vec<String> = Vec::new();
     if devices.is_empty() {
         done = done.and(show(app, MAIN, None, None, NO_DEVICES));
-        keep.push(MAIN.to_string());
     }
     for (id, d, b) in &devices {
         done = done.and(show(app, id, Some(*b), d.kind, &label(d, *b)));
-        keep.push(id.to_string());
     }
     // Made by `create_in_slot` with the first battery icon.
     if let Some(t) = app.tray_by_id(APP) {
@@ -349,20 +359,9 @@ fn update_tray_main(app: &AppHandle, devices: &[(String, Device)]) -> tauri::Res
         // Nothing new, but it finds out whether the tray knows the icon with the menu.
         done = done.and(on_icon(&t, || t.set_tooltip(Some("Bluebatt"))));
     }
-    // Hide icons that were shown last time but not now. Hidden, not removed: Windows remembers
-    // "always show" per icon number, and a re-created icon would get a new number and be hidden
-    // behind the ^ arrow again when the device comes back.
-    let before = std::mem::replace(&mut *SHOWN.lock().unwrap(), keep.clone());
-    for id in before.iter().filter(|id| !keep.contains(id)) {
-        if let Some(t) = app.tray_by_id(id) {
-            let _ = t.set_visible(false);
-        }
-    }
     update_overlay(app, &devices);
     done
 }
-
-static SHOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Tray ids, newest created first: the order Windows shows them in, copied on the second taskbar.
 static ORDER: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -1041,11 +1040,11 @@ fn main() {
                 loop {
                     let devices = with_ids(battery::read_devices());
                     // Redrawing writes icon files on Linux and makes some panels flicker; skip it
-                    // when nothing changed.
-                    if REDRAW.swap(false, Ordering::Relaxed) {
-                        last = None;
-                    }
-                    if last.as_ref() != Some(&devices) {
+                    // when nothing changed. Beside a custom bar a change is drawn again at the next
+                    // poll: see `update_tray_main` for what Smooth misses the first time.
+                    let changed = last.as_ref() != Some(&devices);
+                    let again = changed && *CUSTOM_BAR.lock().unwrap() == Some(true);
+                    if REDRAW.swap(again, Ordering::Relaxed) || changed {
                         update_tray(&handle, devices.clone());
                         last = Some(devices.clone());
                     }
