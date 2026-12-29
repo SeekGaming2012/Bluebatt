@@ -799,10 +799,17 @@ fn follow(bar: windows::Win32::Foundation::HWND) {
     HOOK.set((pid, hook));
 }
 
+/// Can a window that fills a monitor be a fullscreen app? Click-through ones are overlays (`smooth
+/// --try` has one beside the taskbar), and with one monitor the desktop fills it too.
+#[cfg(windows)]
+fn is_app(class: &str, ex_style: u32) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::WS_EX_TRANSPARENT;
+    ex_style & WS_EX_TRANSPARENT.0 == 0 && !matches!(class, "Progman" | "WorkerW")
+}
+
 /// True when a window filling exactly this monitor (a fullscreen video or game) is above its
 /// taskbar, focused or not: a fullscreen video on the second monitor while you work on the main
-/// one still covers that taskbar. Maximized windows stop at the taskbar and the desktop spans all
-/// monitors, so neither counts.
+/// one still covers that taskbar. Maximized windows stop at the taskbar, so they do not count.
 #[cfg(windows)]
 fn fullscreen_on(m: &tauri::Monitor) -> bool {
     use windows::{
@@ -812,7 +819,7 @@ fn fullscreen_on(m: &tauri::Monitor) -> bool {
             Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED},
             UI::WindowsAndMessaging::{
                 EnumWindows, GetClassNameW, GetWindowLongPtrW, GetWindowRect,
-                GetWindowThreadProcessId, IsWindowVisible, GWL_EXSTYLE, WS_EX_TRANSPARENT,
+                GetWindowThreadProcessId, IsWindowVisible, GWL_EXSTYLE,
             },
         },
     };
@@ -837,19 +844,19 @@ fn fullscreen_on(m: &tauri::Monitor) -> bool {
         {
             return true.into();
         }
+        let mut class = [0u16; 32];
+        let n = GetClassNameW(h, &mut class) as usize;
+        let class = String::from_utf16_lossy(&class[..n]);
         let (x0, y0, x1, y1) = s.mon;
-        // Click-through ones are overlays, not apps (`smooth --try` has one beside the taskbar).
-        let overlay = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT.0 != 0;
-        if !overlay && (r.left, r.top, r.right, r.bottom) == s.mon {
+        if (r.left, r.top, r.right, r.bottom) == s.mon
+            && is_app(&class, GetWindowLongPtrW(h, GWL_EXSTYLE) as u32)
+        {
             s.full = true;
             return false.into();
         }
-        let mut class = [0u16; 32];
-        let n = GetClassNameW(h, &mut class) as usize;
         let on_mon = r.left >= x0 && r.right <= x1 && r.top >= y0 && r.bottom <= y1;
         // Reached this monitor's taskbar first: it is on top, nothing covers it.
-        let taskbar = String::from_utf16_lossy(&class[..n]) == "Shell_SecondaryTrayWnd";
-        (!(taskbar && on_mon)).into()
+        (!(class == "Shell_SecondaryTrayWnd" && on_mon)).into()
     }
     let (p, sz) = (m.position(), m.size());
     let mut s = Scan {
@@ -1287,6 +1294,17 @@ mod id_tests {
         );
         // No strip: the bar hides itself.
         assert_eq!(island_window(left, hd, (0, 1080)), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn desktop_and_overlays_are_no_fullscreen_apps() {
+        use super::is_app;
+        use windows::Win32::UI::WindowsAndMessaging::WS_EX_TRANSPARENT;
+        assert!(is_app("Chrome_WidgetWin_1", 0));
+        assert!(!is_app("Progman", 0));
+        assert!(!is_app("WorkerW", 0));
+        assert!(!is_app("SmoothShell", WS_EX_TRANSPARENT.0));
     }
 
     /// With a real window, cut to boxes the way Smooth does it.
