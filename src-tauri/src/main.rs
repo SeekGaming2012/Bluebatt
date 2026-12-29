@@ -292,7 +292,9 @@ fn update_tray_main(app: &AppHandle, devices: &[(String, Device)]) -> tauri::Res
 
     let menu = Menu::new(app)?;
     for (_, d, b) in &devices {
-        menu.append(&MenuItem::new(app, label(d, *b), false, None::<&str>)?)?;
+        // One "&" underlines the next letter in a menu, two show an "&".
+        let line = label(d, *b).replace('&', "&&");
+        menu.append(&MenuItem::new(app, line, false, None::<&str>)?)?;
     }
     if devices.is_empty() {
         menu.append(&MenuItem::new(app, NO_DEVICES, false, None::<&str>)?)?;
