@@ -258,6 +258,10 @@ mod win {
                 let container = get(CONTAINER_PROP)
                     .and_then(|o| o.cast::<IReference<GUID>>().ok())
                     .and_then(|r| r.Value().ok());
+                if !connected {
+                    // A controller is back to short reports when it reconnects.
+                    SWITCHED.lock().unwrap().retain(|c| Some(*c) != container);
+                }
                 // Classic headsets report battery on a service sub-device (Hands-Free), not here.
                 if battery.is_none() && connected {
                     battery = container.as_ref().and_then(container_battery);
@@ -408,18 +412,18 @@ mod win {
             .and_then(|op| op.get())
             .ok()?;
         let path = found.GetAt(0).ok()?.Id().ok()?;
-        with_timeout(path.to_string(), move || read_dualsense(&path))
+        let container = *container;
+        with_timeout(path.to_string(), move || read_dualsense(container, &path))
     }
 
-    /// HID paths already switched to full reports: feature report 0x05 is sent once per connection,
-    /// not every poll.
-    static SWITCHED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    /// Containers of controllers already switched to full reports: feature report 0x05 is sent once
+    /// per connection, not every poll.
+    static SWITCHED: std::sync::Mutex<Vec<GUID>> = std::sync::Mutex::new(Vec::new());
 
     /// Over Bluetooth the DualSense sends short reports (0x01, no battery) until feature report
     /// 0x05 is read; then it streams full 0x31 reports (Steam and SDL switch it the same way).
-    fn read_dualsense(path: &HSTRING) -> Option<u8> {
-        let key = path.to_string();
-        let switched = SWITCHED.lock().unwrap().contains(&key);
+    fn read_dualsense(container: GUID, path: &HSTRING) -> Option<u8> {
+        let switched = SWITCHED.lock().unwrap().contains(&container);
         let h = unsafe {
             CreateFileW(
                 path,
@@ -453,12 +457,12 @@ mod win {
             }
         }
         let _ = unsafe { CloseHandle(h) };
-        let mut list = SWITCHED.lock().unwrap();
-        match full {
-            Some(_) if !switched => list.push(key),
-            Some(_) => {}
-            // Reconnected (back to short reports) or gone: switch it again next poll.
-            None => list.retain(|k| *k != key),
+        if full.is_some() && !switched {
+            SWITCHED.lock().unwrap().push(container);
+        } else if full.is_none() && switched {
+            // It reconnected between two polls (back to short reports): switch it again.
+            SWITCHED.lock().unwrap().retain(|c| *c != container);
+            return read_dualsense(container, path);
         }
         full.flatten()
     }
