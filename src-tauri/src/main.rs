@@ -241,8 +241,7 @@ fn create_in_slot(app: &AppHandle, id: &str, img: Image<'static>, tip: &str) -> 
         });
     let (n, new) = slot_of(slots, id);
     if let (true, true, Some(p)) = (new, *save, &file) {
-        let _ = std::fs::create_dir_all(p.parent().unwrap());
-        let _ = std::fs::write(p, slots.join("\n"));
+        let _ = replace_file(p, &slots.join("\n"));
     }
     for s in build_order(slots, n, |s| app.tray_by_id(s).is_some()) {
         let b = TrayIconBuilder::with_id(s);
@@ -436,9 +435,23 @@ fn overlay_size(icons: usize) -> LogicalSize<f64> {
     LogicalSize::new(icons.max(1) as f64 * SLOT, SLOT)
 }
 
-/// A file in the app config dir.
+/// A file in the app config dir; makes that dir if it is missing.
 fn config_file(app: &AppHandle, name: &str) -> Option<std::path::PathBuf> {
-    app.path().app_config_dir().ok().map(|d| d.join(name))
+    let dir = app.path().app_config_dir().ok()?;
+    let _ = std::fs::create_dir_all(&dir);
+    Some(dir.join(name))
+}
+
+/// Replaces a file whole or not at all: a full disk or a power cut must not leave it empty.
+fn replace_file(path: &std::path::Path, data: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension("tmp");
+    let mut f = std::fs::File::create(&tmp)?;
+    f.write_all(data.as_bytes())?;
+    // On the disk before the real name points to it.
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&tmp, path)
 }
 
 /// `overlay.txt` holds "1" when the option is on.
@@ -451,8 +464,7 @@ fn load_overlay_on(app: &AppHandle) -> bool {
 fn set_overlay_on(app: &AppHandle, on: bool) {
     OVERLAY_ON.store(on, Ordering::Relaxed);
     if let Some(p) = config_file(app, "overlay.txt") {
-        let _ = std::fs::create_dir_all(p.parent().unwrap());
-        let _ = std::fs::write(p, if on { "1" } else { "0" });
+        let _ = replace_file(&p, if on { "1" } else { "0" });
     }
 }
 
@@ -1104,6 +1116,21 @@ mod id_tests {
         assert_eq!(slot_of(&mut s, "dev_A"), (0, false));
         assert_eq!(slot_of(&mut s, "dev_B"), (1, false));
         assert_eq!(s, ["dev_A", "dev_B"]);
+    }
+
+    #[test]
+    fn failed_write_keeps_the_old_file() {
+        use super::replace_file;
+        let dir = std::env::temp_dir().join(format!("bluebatt-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("trays.txt");
+        replace_file(&file, "main").unwrap();
+        replace_file(&file, "main\ndev_A").unwrap();
+        // A folder is in the way of the new content.
+        std::fs::create_dir(file.with_extension("tmp")).unwrap();
+        assert!(replace_file(&file, "").is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "main\ndev_A");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Windows ties "show on taskbar" to creation order: one shifted icon moves every setting.
