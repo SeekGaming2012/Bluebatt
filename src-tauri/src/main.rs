@@ -1018,8 +1018,9 @@ fn update_overlay(app: &AppHandle, devices: &[(&String, &Device, u8)]) {
     place_overlay(app, false);
 }
 
-/// Alert texts for devices that just dropped below LOW: once per drop, re-armed when the
-/// device is back at LOW or above. A disconnected device's value may be stale: it counts as none.
+/// Alert texts for devices that just dropped below LOW: once per drop, re-armed 5% above LOW, so a
+/// level going back and forth around LOW alerts once. A disconnected device's value may be stale: it
+/// counts as none.
 fn low_alerts(devices: &[(String, Device)], notified: &mut HashSet<String>) -> Vec<String> {
     let mut out = Vec::new();
     for (id, d) in devices {
@@ -1029,10 +1030,10 @@ fn low_alerts(devices: &[(String, Device)], notified: &mut HashSet<String>) -> V
                     out.push(format!("{} is at {b}%", d.name));
                 }
             }
-            Some(_) => {
+            Some(b) if b >= LOW + 5 => {
                 notified.remove(id);
             }
-            None => {}
+            _ => {}
         }
     }
     out
@@ -1217,7 +1218,9 @@ mod id_tests {
         assert_eq!(at(Some(14)), 0); // already told
         assert_eq!(at(None), 0); // no value for a while: changes nothing
         assert_eq!(at(Some(10)), 0);
-        assert_eq!(at(Some(15)), 0); // recovered: re-arms
+        assert_eq!(at(Some(19)), 0); // back and forth around the limit: still the same drop
+        assert_eq!(at(Some(14)), 0);
+        assert_eq!(at(Some(20)), 0); // recovered: re-arms
         assert_eq!(at(Some(14)), 1);
     }
 
