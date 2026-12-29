@@ -11,6 +11,7 @@ Third-party licenses: see THIRD_PARTY_LICENSES.html (also included in the instal
 - Tray menu > "Show on second / custom taskbar" (checkbox): Windows only shows tray icons on the main taskbar, so this draws the same icons, same size and order, in your second monitor's taskbar next to its clock. If a custom bar such as [Smooth](https://github.com/fursonek/smooth) replaced the Windows taskbar, Bluebatt notices that by itself and adds your devices to the end of that bar instead, on the main and the second monitor (nothing while no device is connected).
 - A notification when a device drops below 15%.
 - Checks every 10 seconds, or right away with "Refresh now".
+- Only one copy runs at a time: starting Bluebatt again while it runs does nothing (its logo may be behind the ^).
 - Devices that are disconnected or report no battery level are not shown; they come back at the next check after they reconnect. Some keyboards disconnect whenever you stop typing.
 
 ## Stack

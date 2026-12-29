@@ -24,7 +24,7 @@ Windows system-tray app (Rust + Tauri v2) that shows the battery level of paired
   - Another custom bar: the right end of the strip it reserves; no strip (auto-hide): nothing.
   - `fullscreen_on` skips click-through windows: `smooth --try` keeps one filling the monitor beside the normal taskbar.
   - Checked with Smooth 0.6.0 (dark, bar at the top, never hiding) on two monitors (150% and 100%): look, moving with the row, startup, a fullscreen window on each. No device connected: seen in the real bar. Light theme, bar at the bottom and no room were checked on the page alone. **Untested:** those three in a real bar, the real keyboard or headset coming back with this version, Smooth starting or quitting while Bluebatt runs, other custom bars.
-  - Test copies draw a second island next to the installed one: stop the installed one first, or say so.
+- One copy at a time: a file named `lock` in the app config dir stays locked while the app runs (`taken`); a second copy exits at once. A test copy does too while the installed one runs: stop that one first.
 - Tray menu clicks: one app-wide `Builder::on_menu_event`. A tray's own `on_menu_event` receives every menu click, so one per tray icon ran each toggle once per icon.
 - Autostart: tray checkbox "Start with system" via `tauri-plugin-autostart` (untested on both OSes).
 - `src/index.html` (taskbar) and `src/island.html` (custom bar): the overlay pages; Rust fills both with `render([[tooltip, rgba, percent, glyph, ring colour], ...])` via `eval`. The first draws the tray icons' pixels, the second the last three.

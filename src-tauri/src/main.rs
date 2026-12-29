@@ -1029,6 +1029,22 @@ fn low_alerts(devices: &[(String, Device)], notified: &mut HashSet<String>) -> V
     out
 }
 
+/// True when another copy holds this lock file; else it stays locked until this process ends. Two
+/// copies would show every icon and alert twice and overwrite each other's `trays.txt`.
+fn taken(lock: &std::path::Path) -> bool {
+    let file = std::fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock);
+    // Better two copies than none when there can be no lock file.
+    let Ok(file) = file else { return false };
+    let taken = matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock));
+    // Closing the file would unlock it.
+    std::mem::forget(file);
+    taken
+}
+
 fn main() {
     let (tx, rx) = mpsc::channel::<()>();
 
@@ -1041,6 +1057,10 @@ fn main() {
         .on_menu_event(move |app, event| on_menu(app, event.id.as_ref(), &tx))
         .setup(move |app| {
             let handle = app.handle().clone();
+            if config_file(&handle, "lock").is_some_and(|f| taken(&f)) {
+                eprintln!("Bluebatt is already running.");
+                std::process::exit(0);
+            }
             // Give Quit/Refresh a menu before the first (possibly slow) poll finishes.
             update_tray(&handle, vec![]);
             OVERLAY_ON.store(load_overlay_on(&handle), Ordering::Relaxed);
@@ -1131,6 +1151,17 @@ mod id_tests {
         assert!(replace_file(&file, "").is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "main\ndev_A");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn second_copy_finds_the_lock_taken() {
+        use super::taken;
+        let lock = std::env::temp_dir().join(format!("bluebatt-lock-{}", std::process::id()));
+        assert!(!taken(&lock));
+        assert!(taken(&lock));
+        // No place for a lock file: start anyway.
+        assert!(!taken(&lock.join("missing")));
+        std::fs::remove_file(&lock).unwrap();
     }
 
     /// Windows ties "show on taskbar" to creation order: one shifted icon moves every setting.
