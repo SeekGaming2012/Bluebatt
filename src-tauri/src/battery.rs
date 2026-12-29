@@ -36,21 +36,6 @@ pub struct Device {
     pub kind: Option<Kind>,
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
-pub fn read_devices() -> Vec<Device> {
-    let d = |name: &str, battery, connected, kind| Device {
-        name: name.into(),
-        battery,
-        connected,
-        kind: Some(kind),
-    };
-    vec![
-        d("Demo Headphones", Some(82), true, Kind::Headset),
-        d("Demo Mouse", Some(18), true, Kind::Mouse),
-        d("Demo Keyboard", None, false, Kind::Keyboard),
-    ]
-}
-
 #[cfg(windows)]
 pub use win::{init_thread, read_devices};
 
