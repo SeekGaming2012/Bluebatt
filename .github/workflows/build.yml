@@ -52,9 +52,9 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: bluebatt-installer
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: "*.exe"
+      - run: gh release create "$GITHUB_REF_NAME" *.exe --repo "$GITHUB_REPOSITORY" --notes ""
+        env:
+          GH_TOKEN: ${{ github.token }}
 
   linux:
     runs-on: ubuntu-latest
