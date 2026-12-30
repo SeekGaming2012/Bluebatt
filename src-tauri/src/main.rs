@@ -470,10 +470,8 @@ fn main() {
                             .body(body)
                             .show();
                     }
-                    // Wakes early on "Refresh now"; a closed channel just means we sleep the full interval.
-                    if let Err(mpsc::RecvTimeoutError::Disconnected) = rx.recv_timeout(POLL) {
-                        thread::sleep(POLL);
-                    }
+                    // Wakes early on "Refresh now".
+                    let _ = rx.recv_timeout(POLL);
                     while rx.try_recv().is_ok() {}
                 }
             });
