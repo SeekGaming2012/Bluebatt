@@ -137,7 +137,9 @@ mod win {
         core::{Interface, GUID, HSTRING},
         Devices::Bluetooth::{
             BluetoothCacheMode, BluetoothDevice, BluetoothLEDevice,
-            GenericAttributeProfile::GattCommunicationStatus,
+            GenericAttributeProfile::{
+                GattCharacteristicUuids, GattCommunicationStatus, GattServiceUuids,
+            },
         },
         Devices::Enumeration::{DeviceInformation, DeviceInformationKind},
         Foundation::IReference,
@@ -355,7 +357,10 @@ mod win {
         // Service and characteristic lookups may come from Windows' cache (asking the device
         // again every poll costs radio time and its battery); only the value is read fresh.
         let svcs = dev
-            .GetGattServicesForUuidWithCacheModeAsync(uuid16(0x180F), BluetoothCacheMode::Cached)
+            .GetGattServicesForUuidWithCacheModeAsync(
+                GattServiceUuids::Battery().ok()?,
+                BluetoothCacheMode::Cached,
+            )
             .ok()?
             .get()
             .ok()?;
@@ -364,7 +369,10 @@ mod win {
         }
         let svc = svcs.Services().ok()?.GetAt(0).ok()?;
         let chars = svc
-            .GetCharacteristicsForUuidWithCacheModeAsync(uuid16(0x2A19), BluetoothCacheMode::Cached)
+            .GetCharacteristicsForUuidWithCacheModeAsync(
+                GattCharacteristicUuids::BatteryLevel().ok()?,
+                BluetoothCacheMode::Cached,
+            )
             .ok()?
             .get()
             .ok()?;
@@ -459,10 +467,6 @@ mod win {
             2 => Some(100),
             _ => None,
         }
-    }
-
-    fn uuid16(short: u32) -> windows::core::GUID {
-        windows::core::GUID::from_u128(((short as u128) << 96) | 0x0000_1000_8000_0080_5F9B_34FB)
     }
 }
 
