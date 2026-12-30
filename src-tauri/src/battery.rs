@@ -30,8 +30,8 @@ impl Kind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Device {
     pub name: String,
+    /// None when it reports nothing or is not connected.
     pub battery: Option<u8>,
-    pub connected: bool,
     /// None when the type is unknown.
     pub kind: Option<Kind>,
 }
@@ -120,8 +120,8 @@ mod linux {
                 .or_else(|| Kind::from_name(&name));
             out.push(Device {
                 name,
-                battery,
-                connected,
+                // An old level of a device that is off: no icon for that.
+                battery: battery.filter(|_| connected),
                 kind,
             });
         }
@@ -271,7 +271,6 @@ mod win {
                     name,
                     // Windows can remember the level of a device that is off: no icon for that.
                     battery: battery.filter(|_| connected),
-                    connected,
                 };
                 (container, device)
             })
@@ -523,7 +522,6 @@ mod tests {
         let d = |name: &str, battery| Device {
             name: name.into(),
             battery,
-            connected: true,
             kind: None,
         };
         let (a, b) = (Some(GUID::from_u128(1)), Some(GUID::from_u128(2)));
