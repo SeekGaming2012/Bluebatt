@@ -3,13 +3,15 @@
 //! rounded bar filled up to the percentage. Green above 60%, yellow
 //! at 15-60%, red below 15%. Above it a top
 //! row with a keyboard, mouse, headset or gamepad pictogram (when the type is known) on the left and the
-//! percentage on the right, so several icons can be told apart.
+//! percentage on the right, so several icons can be told apart. Outline, pictogram and number are
+//! white, or black on a light taskbar.
 
 use crate::battery::Kind;
 
 pub const SIZE: usize = 32;
 
 const WHITE: [u8; 3] = [255, 255, 255];
+const BLACK: [u8; 3] = [0, 0, 0];
 const GREEN: [u8; 3] = [76, 194, 80];
 const YELLOW: [u8; 3] = [255, 196, 0];
 const RED: [u8; 3] = [232, 52, 52];
@@ -57,13 +59,13 @@ fn digit(d: u8) -> &'static [&'static str] {
 }
 
 /// Draws a block pattern with its top-left block at (bx, by), in 2x2-pixel blocks.
-fn blit(px: &mut [u8], rows: &[&str], bx: usize, by: usize) {
-    for (r, row) in rows.iter().enumerate() {
+fn blit(px: &mut [u8], rows: &[&str], bx: usize, by: usize, [r, g, b]: [u8; 3]) {
+    for (line, row) in rows.iter().enumerate() {
         for (c, _) in row.bytes().enumerate().filter(|&(_, ch)| ch == b'#') {
             for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                let (x, y) = ((bx + c) * 2 + dx, (by + r) * 2 + dy);
+                let (x, y) = ((bx + c) * 2 + dx, (by + line) * 2 + dy);
                 let o = (y * SIZE + x) * 4;
-                px[o..o + 4].copy_from_slice(&[255, 255, 255, 255]);
+                px[o..o + 4].copy_from_slice(&[r, g, b, 255]);
             }
         }
     }
@@ -95,7 +97,9 @@ pub fn color(percent: u8) -> [u8; 3] {
 
 /// Returns SIZE*SIZE*4 RGBA bytes. A `None` percent draws an empty battery.
 /// Top row: pictogram on the left, percentage on the right; battery underneath.
-pub fn render(percent: Option<u8>, kind: Option<Kind>) -> Vec<u8> {
+/// `light`: for a light taskbar.
+pub fn render(percent: Option<u8>, kind: Option<Kind>, light: bool) -> Vec<u8> {
+    let ink = if light { BLACK } else { WHITE };
     let top_row = kind.is_some() || percent.is_some();
     let dy = if top_row { SHIFT } else { 0.0 };
     let (body, nub) = (down(BODY, dy), down(NUB, dy));
@@ -133,7 +137,7 @@ pub fn render(percent: Option<u8>, kind: Option<Kind>) -> Vec<u8> {
             }
             let n = outline + filled;
             if n > 0 {
-                let c = if filled > outline { fill_color } else { WHITE };
+                let c = if filled > outline { fill_color } else { ink };
                 let o = (y * SIZE + x) * 4;
                 px[o..o + 3].copy_from_slice(&c);
                 px[o + 3] = (n * 255 / (SS * SS)) as u8;
@@ -142,7 +146,7 @@ pub fn render(percent: Option<u8>, kind: Option<Kind>) -> Vec<u8> {
     }
 
     if let Some(k) = kind {
-        blit(&mut px, glyph(k), 0, 1);
+        blit(&mut px, glyph(k), 0, 1, ink);
     }
     if let Some(p) = percent {
         let digits: Vec<&[&str]> = p
@@ -159,7 +163,7 @@ pub fn render(percent: Option<u8>, kind: Option<Kind>) -> Vec<u8> {
             (16 - width) / 2
         };
         for d in digits {
-            blit(&mut px, d, x, 1);
+            blit(&mut px, d, x, 1, ink);
             x += d[0].len() + 1;
         }
     }
@@ -188,10 +192,10 @@ mod tests {
             Some(99),
             Some(100),
         ] {
-            assert_eq!(render(p, None).len(), SIZE * SIZE * 4);
+            assert_eq!(render(p, None, false).len(), SIZE * SIZE * 4);
         }
         // With a number the battery sits SHIFT (7) px lower: fill rows 20..=25.
-        let at = |p| render(Some(p), None);
+        let at = |p| render(Some(p), None, false);
         assert_eq!(pixel(&at(50), 0, 31), &CLEAR);
         assert_eq!(pixel(&at(50), 2, 22), &W); // outline
         assert_eq!(pixel(&at(50), 4, 22), &CLEAR); // gap
@@ -205,17 +209,30 @@ mod tests {
         assert_eq!(pixel(&at(14), 7, 22), &[232, 52, 52, 255]);
         assert_eq!(pixel(&at(0), 7, 22), &CLEAR);
         // No value: empty battery, centred, no number.
-        let none = render(None, None);
+        let none = render(None, None, false);
         assert_eq!(pixel(&none, 7, 15), &CLEAR);
         assert_eq!(pixel(&none, 29, 15), &W); // nub
         assert!(none[..8 * SIZE * 4].iter().all(|&b| b == 0));
+    }
+
+    /// White on a light taskbar cannot be read.
+    #[test]
+    fn light_taskbar_turns_white_into_black() {
+        let (dark, light) = (
+            render(Some(50), Some(Kind::Mouse), false),
+            render(Some(50), Some(Kind::Mouse), true),
+        );
+        for (d, l) in dark.chunks(4).zip(light.chunks(4)) {
+            let want = if d[..3] == WHITE { &BLACK } else { &d[..3] };
+            assert_eq!((&l[..3], l[3]), (want, d[3]));
+        }
     }
 
     #[test]
     fn number_sits_next_to_the_pictogram() {
         for k in [Kind::Keyboard, Kind::Mouse, Kind::Headset, Kind::Gamepad] {
             for p in [5, 30, 90, 100] {
-                let px = render(Some(p), Some(k));
+                let px = render(Some(p), Some(k), false);
                 // Pictogram in blocks 0..5, gap column at block 5 stays empty in the top row.
                 assert!((2..12).all(|y| pixel(&px, 10, y) == CLEAR && pixel(&px, 11, y) == CLEAR));
                 // Last digit ends at the right edge (every digit's right column has a block).
@@ -223,7 +240,7 @@ mod tests {
             }
         }
         // "100" starts right after the gap: the "1" occupies block 7 (x = 14).
-        let px = render(Some(100), Some(Kind::Mouse));
+        let px = render(Some(100), Some(Kind::Mouse), false);
         assert!((2..12).any(|y| pixel(&px, 14, y) == W));
     }
 }

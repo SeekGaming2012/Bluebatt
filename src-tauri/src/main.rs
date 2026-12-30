@@ -7,8 +7,8 @@ mod overlay;
 use battery::{Device, Kind};
 use icon::LOW;
 use overlay::{
-    load_overlay_on, overlay_loop, place_overlay, set_overlay_on, update_overlay, CUSTOM_BAR,
-    OVERLAY_ON,
+    light_taskbar, load_overlay_on, overlay_loop, place_overlay, set_overlay_on, update_overlay,
+    CUSTOM_BAR, OVERLAY_ON,
 };
 use std::{
     collections::HashSet,
@@ -146,7 +146,7 @@ fn show(
     tip: &str,
 ) -> tauri::Result<()> {
     let img = Image::new_owned(
-        icon::render(pct, kind),
+        icon::render(pct, kind, light_taskbar()),
         icon::SIZE as u32,
         icon::SIZE as u32,
     );
@@ -455,11 +455,12 @@ fn main() {
                     // Redrawing writes icon files on Linux and makes some panels flicker; skip it
                     // when nothing changed. Beside a custom bar a change is drawn again at the next
                     // poll: see `update_tray_main` for what Smooth misses the first time.
-                    let changed = last.as_ref() != Some(&devices);
+                    let look = (light_taskbar(), devices.clone());
+                    let changed = last.as_ref() != Some(&look);
                     let again = changed && *CUSTOM_BAR.lock().unwrap() == Some(true);
                     if REDRAW.swap(again, Ordering::Relaxed) || changed {
                         update_tray(&handle, devices.clone());
-                        last = Some(devices.clone());
+                        last = Some(look);
                     }
                     for body in low_alerts(&devices, &mut notified) {
                         let _ = handle

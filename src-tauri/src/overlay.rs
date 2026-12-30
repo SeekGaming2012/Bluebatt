@@ -42,19 +42,30 @@ const CLOCK_WIDTH: f64 = 108.0;
 const SECONDS_WIDTH: f64 = 24.0;
 
 /// "Show seconds in system tray clock" (Settings > Personalization > Taskbar).
-#[cfg(windows)]
 fn clock_shows_seconds() -> bool {
+    setting_on(r"Explorer\Advanced", "ShowSecondsInSystemClock")
+}
+
+/// Light "Windows mode" (Settings > Personalization > Colors): the taskbar is light.
+pub fn light_taskbar() -> bool {
+    setting_on(r"Themes\Personalize", "SystemUsesLightTheme")
+}
+
+/// Is this Windows setting of the current user there and not 0?
+#[cfg(windows)]
+fn setting_on(key: &str, name: &str) -> bool {
     use windows::{
-        core::w,
+        core::HSTRING,
         Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD},
     };
+    let key = format!(r"Software\Microsoft\Windows\CurrentVersion\{key}");
     let mut v = 0u32;
     let mut n = 4u32;
     let r = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
-            w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"),
-            w!("ShowSecondsInSystemClock"),
+            &HSTRING::from(key),
+            &HSTRING::from(name),
             RRF_RT_REG_DWORD,
             None,
             Some(&mut v as *mut u32 as _),
@@ -65,7 +76,7 @@ fn clock_shows_seconds() -> bool {
 }
 
 #[cfg(not(windows))]
-fn clock_shows_seconds() -> bool {
+fn setting_on(_: &str, _: &str) -> bool {
     false
 }
 
@@ -625,7 +636,8 @@ fn shown(tip: String, battery: Option<u8>, kind: Option<Kind>) -> Shown {
         None => '\u{E702}',
     };
     let color = icon::color(battery.unwrap_or(0));
-    (tip, icon::render(battery, kind), battery, glyph, color)
+    let pixels = icon::render(battery, kind, light_taskbar());
+    (tip, pixels, battery, glyph, color)
 }
 
 /// Same icons and tooltips as the tray, in the tray's order (`order`, newest first).
