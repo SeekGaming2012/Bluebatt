@@ -442,9 +442,10 @@ fn main() {
                 eprintln!("Bluebatt is already running.");
                 std::process::exit(0);
             }
+            // Before the first menu, which shows it.
+            OVERLAY_ON.store(load_overlay_on(&handle), Ordering::Relaxed);
             // Give Quit/Refresh a menu before the first (possibly slow) poll finishes.
             update_tray(&handle, vec![]);
-            OVERLAY_ON.store(load_overlay_on(&handle), Ordering::Relaxed);
             overlay_loop(handle.clone());
             thread::spawn(move || {
                 battery::init_thread();
