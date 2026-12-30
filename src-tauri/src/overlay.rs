@@ -112,6 +112,12 @@ pub fn set_overlay_on(app: &AppHandle, on: bool) {
     if let Some(p) = config_file(app, "overlay.txt") {
         let _ = replace_file(&p, if on { "1" } else { "0" });
     }
+    if !on {
+        // Hidden pages would keep their memory (~280 MB); `overlay_window` makes them again.
+        for w in app.webview_windows().values() {
+            let _ = w.destroy();
+        }
+    }
 }
 
 fn overlay_window(app: &AppHandle, label: &str, page: &str) -> tauri::Result<tauri::WebviewWindow> {
