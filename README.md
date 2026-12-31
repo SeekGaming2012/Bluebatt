@@ -5,6 +5,11 @@ Windows system-tray app that shows the battery level of your Bluetooth devices.
 Free and open source under the [MIT License](LICENSE).
 Third-party licenses: see THIRD_PARTY_LICENSES.html (also included in the installer).
 
+## Download
+Get the installer (`.exe`) from the [latest release](https://github.com/SeekGaming2012/Bluebatt/releases/latest) and run it. Tested on Windows 11.
+
+The installer is not signed, so Chrome may block the download and Windows may show a SmartScreen warning. New tray icons start behind the ^; drag them next to the clock to keep them visible.
+
 ## What it does
 - One tray icon per connected device that reports a battery level: a Windows 11 style battery (green above 60%, yellow 15-60%, red below 15%) with a keyboard, mouse or headset pictogram and the percentage above it.
 - A separate Bluebatt logo icon (Windows puts it behind the ^ at first) holds the menu: the devices with their battery %, plus "Start with system", "Refresh now" and "Quit". The battery icons have no menu. Beside a custom bar, a right-click on the devices there opens the same menu.
