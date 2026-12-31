@@ -8,7 +8,7 @@ use battery::{Device, Kind};
 use icon::LOW;
 use overlay::{
     light_taskbar, load_overlay_on, overlay_loop, place_overlay, set_overlay_on, update_overlay,
-    CUSTOM_BAR, OVERLAY_ON,
+    CUSTOM_BAR, MENU, OVERLAY_ON,
 };
 use std::{
     collections::HashSet,
@@ -361,6 +361,8 @@ fn update_tray_main(app: &AppHandle, devices: &[(String, Device)]) -> tauri::Res
     for (id, d, b) in &devices {
         done = done.and(show(app, id, Some(*b), d.kind, &label(d, *b)));
     }
+    // For a right-click on an island.
+    *MENU.lock().unwrap() = Some(menu.clone());
     // Made by `create_in_slot` with the first battery icon.
     if let Some(t) = app.tray_by_id(APP) {
         done = done.and(t.set_menu(Some(menu.clone())));

@@ -38,6 +38,9 @@
   const island = document.getElementById("island");
   let last, filled = false;
 
+  // Both functions return what `place` does: [left, top, width, height] of the island in the
+  // window, in pixels of the screen, for the right-click window over it; nothing while it is away.
+
   // Called from Rust with [[tooltip, pixels, percent, glyph, [r, g, b]], ...] in tray order.
   function render(devices) {
     // One entry without a percent: nothing is connected.
@@ -47,7 +50,7 @@
           style="stroke: rgb(${color}); stroke-dasharray: ${percent === 100 ? "none" : `${percent} 100`}"/>
         <text x="12" y="12">${glyph}</text></svg>${percent}%</div>`).join("");
     filled = true;
-    if (last) place(...last);
+    if (last) return place(...last);
   }
 
   // Called from Rust: where the island starts (null: at the right end of the screen), its middle from
@@ -69,6 +72,7 @@
     }
     island.offsetWidth; // apply the place first, so it appears there instead of flying in
     island.classList.toggle("on", fits);
+    if (fits) return [x, middle - 20, width, 40].map(units => Math.round(units * unit * devicePixelRatio));
   }
 </script>
 </body>
