@@ -74,6 +74,10 @@
     island.classList.toggle("on", fits);
     if (fits) return [x, middle - 20, width, 40].map(units => Math.round(units * unit * devicePixelRatio));
   }
+
+  // Another resolution or scale: Rust calls place() again only when its values changed, and those
+  // are in units, so they can stay the same while the pixels they stand for do not.
+  addEventListener("resize", () => last && place(...last));
 </script>
 </body>
 </html>
