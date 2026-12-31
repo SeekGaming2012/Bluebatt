@@ -70,6 +70,10 @@
     island.offsetWidth; // apply the place first, so it appears there instead of flying in
     island.classList.toggle("on", fits);
   }
+
+  // Another resolution or scale: Rust calls place() again only when its values changed, and those
+  // are in units, so they can stay the same while the pixels they stand for do not.
+  addEventListener("resize", () => last && place(...last));
 </script>
 </body>
 </html>
