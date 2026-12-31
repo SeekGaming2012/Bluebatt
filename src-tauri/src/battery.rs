@@ -37,10 +37,16 @@ pub struct Device {
 }
 
 #[cfg(windows)]
-pub use win::{init_thread, read_devices};
+pub use win::{init_thread, read_devices, watch};
 
 #[cfg(not(windows))]
 pub fn init_thread() {}
+
+/// Only Windows reports connects and disconnects; elsewhere they are seen at the next poll.
+#[cfg(not(windows))]
+pub fn watch(_: &std::sync::mpsc::Sender<()>) -> Vec<()> {
+    vec![]
+}
 
 #[cfg(target_os = "linux")]
 pub use linux::read_devices;
@@ -141,8 +147,8 @@ mod win {
                 GattCharacteristicUuids, GattCommunicationStatus, GattServiceUuids,
             },
         },
-        Devices::Enumeration::{DeviceInformation, DeviceInformationKind},
-        Foundation::IReference,
+        Devices::Enumeration::{DeviceInformation, DeviceInformationKind, DeviceWatcher},
+        Foundation::{IReference, TypedEventHandler},
         Storage::Streams::DataReader,
         Win32::Devices::HumanInterfaceDevice::HidD_GetFeature,
         Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE},
@@ -166,6 +172,45 @@ mod win {
     pub fn init_thread() {
         // Ignore the result: S_FALSE / RPC_E_CHANGED_MODE just mean it is already initialised.
         let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+    }
+
+    /// Sends on `tx` as soon as a paired device connects or disconnects. Stops when the returned
+    /// watchers are dropped.
+    pub fn watch(tx: &std::sync::mpsc::Sender<()>) -> Vec<DeviceWatcher> {
+        [
+            BluetoothDevice::GetDeviceSelectorFromPairingState(true),
+            BluetoothLEDevice::GetDeviceSelectorFromPairingState(true),
+        ]
+        .into_iter()
+        // One that fails is no loss: the regular polls still see everything.
+        .filter_map(|selector| watch_one(&selector.ok()?, tx).ok())
+        .collect()
+    }
+
+    fn watch_one(
+        selector: &HSTRING,
+        tx: &std::sync::mpsc::Sender<()>,
+    ) -> windows::core::Result<DeviceWatcher> {
+        // Only a change of a property asked for here is reported.
+        let props: IIterable<HSTRING> = vec![HSTRING::from(CONNECTED_PROP)].into();
+        let watcher =
+            DeviceInformation::CreateWatcherAqsFilterAndAdditionalProperties(selector, &props)?;
+        // Windows reports updates only when added, updated and removed all have a handler.
+        let (added, updated, removed) = (tx.clone(), tx.clone(), tx.clone());
+        watcher.Added(&TypedEventHandler::new(move |_, _| {
+            let _ = added.send(());
+            Ok(())
+        }))?;
+        watcher.Updated(&TypedEventHandler::new(move |_, _| {
+            let _ = updated.send(());
+            Ok(())
+        }))?;
+        watcher.Removed(&TypedEventHandler::new(move |_, _| {
+            let _ = removed.send(());
+            Ok(())
+        }))?;
+        watcher.Start()?;
+        Ok(watcher)
     }
 
     pub fn read_devices() -> Vec<Device> {
