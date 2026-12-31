@@ -230,13 +230,19 @@ mod win {
     }
 
     /// A dual-mode device is listed once as classic and once as LE, with the same container
-    /// (physical device). Keep one entry per container, preferring one with a battery value.
+    /// (physical device). Keep one entry per container, preferring one with a battery value; the
+    /// type may be known to the other one only.
     pub(super) fn dedupe(all: Vec<(Option<GUID>, Device)>) -> Vec<Device> {
         let mut out: Vec<(Option<GUID>, Device)> = Vec::new();
         for (container, d) in all {
             match out.iter_mut().find(|(c, _)| c.is_some() && *c == container) {
-                Some((_, kept)) if kept.battery.is_none() && d.battery.is_some() => *kept = d,
-                Some(_) => {}
+                Some((_, kept)) => {
+                    let kind = (kept.kind, d.kind);
+                    if kept.battery.is_none() && d.battery.is_some() {
+                        *kept = d;
+                    }
+                    kept.kind = kept.kind.or(kind.0).or(kind.1);
+                }
                 None => out.push((container, d)),
             }
         }
@@ -592,5 +598,17 @@ mod tests {
                 ("No id", Some(6)),
             ]
         );
+        // The type survives, whichever entry knew it.
+        let typed = |kind, battery| Device {
+            kind,
+            ..d("Sony", battery)
+        };
+        let headset = Some(Kind::Headset);
+        for (first, second) in [(headset, None), (None, headset)] {
+            for (b1, b2) in [(None, Some(30)), (Some(30), None)] {
+                let got = dedupe(vec![(a, typed(first, b1)), (a, typed(second, b2))]);
+                assert_eq!(got, [typed(headset, Some(30))]);
+            }
+        }
     }
 }
