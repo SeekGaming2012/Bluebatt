@@ -511,10 +511,11 @@ mod win {
     }
 
     /// Input report status byte: low nibble = level in tenths, high nibble = state
-    /// (0 discharging, 1 charging, 2 full, else error). Same as Linux hid-playstation.
+    /// (0 discharging, 1 charging, 2 full, else error). Same as Linux hid-playstation, but
+    /// the middle of a step (10-19%) is rounded down: 15 would not count as low (`icon::LOW`).
     pub(super) fn dualsense_level(status: u8) -> Option<u8> {
         match status >> 4 {
-            0 | 1 => Some(((status & 0x0F) * 10 + 5).min(100)),
+            0 | 1 => Some(((status & 0x0F) * 10 + 4).min(100)),
             2 => Some(100),
             _ => None,
         }
@@ -545,10 +546,12 @@ mod tests {
     #[test]
     fn dualsense_status_byte() {
         use super::win::dualsense_level;
-        assert_eq!(dualsense_level(0x00), Some(5)); // discharging, lowest step
-        assert_eq!(dualsense_level(0x07), Some(75));
+        assert_eq!(dualsense_level(0x00), Some(4)); // discharging, lowest step
+        assert!(dualsense_level(0x01) < Some(crate::icon::LOW)); // 10-19%: red icon and alert
+        assert!(dualsense_level(0x02) >= Some(crate::icon::LOW + 5)); // 20-29%: alert re-armed
+        assert_eq!(dualsense_level(0x07), Some(74));
         assert_eq!(dualsense_level(0x0A), Some(100)); // 10 tenths, capped
-        assert_eq!(dualsense_level(0x13), Some(35)); // charging
+        assert_eq!(dualsense_level(0x13), Some(34)); // charging
         assert_eq!(dualsense_level(0x20), Some(100)); // full
         assert_eq!(dualsense_level(0xF0), None); // error state
     }
