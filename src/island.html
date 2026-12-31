@@ -77,7 +77,12 @@
 
   // Another resolution or scale: Rust calls place() again only when its values changed, and those
   // are in units, so they can stay the same while the pixels they stand for do not.
-  addEventListener("resize", () => last && place(...last));
+  // The new title tells Rust to ask again where the island is, for the right-click window over it.
+  let resizes = 0;
+  addEventListener("resize", () => {
+    if (last) place(...last);
+    document.title = `Bluebatt ${++resizes}`;
+  });
 </script>
 </body>
 </html>

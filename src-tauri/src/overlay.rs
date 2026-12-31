@@ -143,6 +143,11 @@ fn overlay_window(app: &AppHandle, label: &str, page: &str) -> tauri::Result<tau
         .skip_taskbar(true)
         .focused(false)
         .visible(false)
+        // An island's page has a new size, so the last answer about its place no longer holds.
+        .on_document_title_changed(|w, _| {
+            PLACED.lock().unwrap().remove(w.label());
+            wake();
+        })
         .on_page_load(|w, p| {
             if p.event() == PageLoadEvent::Finished {
                 let _ = w.eval(&OVERLAY_JS.lock().unwrap().0);
