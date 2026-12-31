@@ -31,6 +31,10 @@ use tauri_plugin_notification::NotificationExt;
 // A read takes ~30 ms on Windows (one D-Bus call on Linux), and the tray is redrawn only on
 // changes, so poll often enough that an icon goes and comes back within 10 s of its device.
 const POLL: Duration = Duration::from_secs(10);
+/// Wait after a device connected or disconnected (or "Refresh now"), for `SOON_POLLS` polls: the
+/// level can come a moment after the connection. Over the 2 s in which Smooth can miss a redraw.
+const SOON: Duration = Duration::from_secs(3);
+const SOON_POLLS: u8 = 2;
 
 fn label(d: &Device, battery: u8) -> String {
     format!("{}: {battery}%", d.name)
@@ -427,6 +431,7 @@ fn taken(lock: &std::path::Path) -> bool {
 
 fn main() {
     let (tx, rx) = mpsc::channel::<()>();
+    let watch_tx = tx.clone();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
@@ -448,6 +453,10 @@ fn main() {
             overlay_loop(handle.clone());
             thread::spawn(move || {
                 battery::init_thread();
+                // Wakes this loop when a device connects or disconnects.
+                let _watchers = battery::watch(&watch_tx);
+                let mut soon = 0;
+                let mut woken = false;
                 let mut notified = HashSet::new();
                 let mut last = None;
                 loop {
@@ -457,7 +466,7 @@ fn main() {
                     // poll: see `update_tray_main` for what Smooth misses the first time.
                     let look = (light_taskbar(), devices.clone());
                     let changed = last.as_ref() != Some(&look);
-                    let again = changed && *CUSTOM_BAR.lock().unwrap() == Some(true);
+                    let again = (changed || woken) && *CUSTOM_BAR.lock().unwrap() == Some(true);
                     if REDRAW.swap(again, Ordering::Relaxed) || changed {
                         update_tray(&handle, devices.clone());
                         last = Some(look);
@@ -470,8 +479,13 @@ fn main() {
                             .body(body)
                             .show();
                     }
-                    // Wakes early on "Refresh now".
-                    let _ = rx.recv_timeout(POLL);
+                    // Wakes early on "Refresh now" and when a device connects or disconnects.
+                    woken = rx.recv_timeout(if soon > 0 { SOON } else { POLL }).is_ok();
+                    soon = if woken {
+                        SOON_POLLS
+                    } else {
+                        soon.saturating_sub(1)
+                    };
                     while rx.try_recv().is_ok() {}
                 }
             });
