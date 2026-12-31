@@ -7,8 +7,11 @@ Third-party licenses: see THIRD_PARTY_LICENSES.html (also included in the instal
 
 ## What it does
 - One tray icon per connected device that reports a battery level: a Windows 11 style battery (green above 60%, yellow 15-60%, red below 15%) with a keyboard, mouse or headset pictogram and the percentage above it.
-- A separate Bluebatt logo icon (Windows puts it behind the ^ at first) holds the menu: the devices with their battery %, plus "Start with system", "Refresh now" and "Quit". The battery icons have no menu.
-- Tray menu > "Show on second / custom taskbar" (checkbox): Windows only shows tray icons on the main taskbar, so this draws the same icons, same size and order, in your second monitor's taskbar next to its clock. If a custom bar such as [Smooth](https://github.com/fursonek/smooth) replaced the Windows taskbar, Bluebatt notices that by itself and adds your devices to the end of that bar instead, on the main and the second monitor ("No devices connected" while there are none).
+- A separate Bluebatt logo icon (Windows puts it behind the ^ at first) holds the menu: the devices with their battery %, plus "Start with system", "Refresh now" and "Quit". The battery icons have no menu. Beside a custom bar, a right-click on the devices there opens the same menu.
+- Tray menu > "Show on second / custom taskbar" (checkbox): Windows only shows tray icons on the main taskbar, so this draws the same icons, same size and order, in your second monitor's taskbar next to its clock. If a custom bar such as [Smooth](https://github.com/fursonek/smooth) replaced the Windows taskbar, Bluebatt notices that by itself and adds your devices to the end of that bar instead, on the main and the second monitor ("No devices connected" while there are none):
+
+  ![A keyboard at 69% in the Smooth bar](docs/smooth-island.png)
+
 - A notification when a device drops below 15%, and again only after it was back at 20% or more.
 - Checks every 10 seconds, and right away when a device connects or disconnects (Windows) or with "Refresh now".
 - Only one copy runs at a time: starting Bluebatt again while it runs does nothing (its logo may be behind the ^).

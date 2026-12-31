@@ -15,8 +15,8 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{
-    webview::PageLoadEvent, AppHandle, LogicalSize, Manager, PhysicalPosition, PhysicalSize,
-    WebviewUrl, WebviewWindowBuilder, WindowEvent,
+    menu::Menu, webview::PageLoadEvent, AppHandle, LogicalSize, Manager, PhysicalPosition,
+    PhysicalSize, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
 
 /// Windows shows tray icons only on the main taskbar. "Show on second / custom taskbar" draws the
@@ -87,6 +87,12 @@ static OVERLAY_JS: Mutex<(String, usize)> = Mutex::new((String::new(), 1));
 pub static CUSTOM_BAR: Mutex<Option<bool>> = Mutex::new(None);
 /// Latest `place(...)` call of each island window; it runs again only when it changed.
 static PLACED: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+/// The tray menu, also opened by a right-click on an island.
+pub static MENU: Mutex<Option<Menu<tauri::Wry>>> = Mutex::new(None);
+/// The menu is open over an island: windows raised now would cover it.
+static MENU_OPEN: AtomicBool = AtomicBool::new(false);
+/// Left, top, width and height of each island in its window, as its page last said.
+static ISLAND_AT: Mutex<BTreeMap<String, [i32; 4]>> = Mutex::new(BTreeMap::new());
 static WAKE: OnceLock<mpsc::Sender<()>> = OnceLock::new();
 
 /// Makes `overlay_loop` look right away instead of at the next second.
@@ -141,6 +147,7 @@ fn overlay_window(app: &AppHandle, label: &str, page: &str) -> tauri::Result<tau
             if p.event() == PageLoadEvent::Finished {
                 let _ = w.eval(&OVERLAY_JS.lock().unwrap().0);
                 PLACED.lock().unwrap().remove(w.label());
+                ISLAND_AT.lock().unwrap().remove(w.label());
                 // Not `place_overlay` itself: this can run while the next window is being built,
                 // which would then be built twice.
                 wake();
@@ -157,6 +164,110 @@ fn overlay_window(app: &AppHandle, label: &str, page: &str) -> tauri::Result<tau
     });
     Ok(w)
 }
+
+/// Runs `render(...)` or `place(...)` in a page and remembers where its island is now.
+fn run(w: &tauri::WebviewWindow, js: &str) {
+    let label = w.label().to_string();
+    let _ = w.eval_with_callback(js, move |at| {
+        // "null" for an island that is away, and for the page of the second taskbar.
+        let at: Option<[i32; 4]> = serde_json::from_str(&at).unwrap_or(None);
+        let mut all = ISLAND_AT.lock().unwrap();
+        let old = match at {
+            Some(at) => all.insert(label.clone(), at),
+            None => all.remove(&label),
+        };
+        if old != at {
+            // `place_overlay` moves the right-click window there.
+            wake();
+        }
+    });
+}
+
+/// Opens the tray menu at the pointer. Returns when it is closed again; main thread only.
+#[cfg(windows)]
+fn open_menu(app: &AppHandle, label: &str) {
+    // This copy stays alive when a new menu replaces it while it is open.
+    let menu = MENU.lock().unwrap().clone();
+    let (Some(menu), Some(w)) = (menu, app.get_webview_window(label)) else {
+        return;
+    };
+    if !MENU_OPEN.swap(true, Ordering::Relaxed) {
+        let _ = w.popup_menu(&menu);
+        MENU_OPEN.store(false, Ordering::Relaxed);
+    }
+}
+
+/// Keeps an all but invisible window over the island `label` that opens the menu on a right-click:
+/// the island's own window spans the monitor, so it lets every click through. `at`: left, top,
+/// width and height on the screen, None hides it. Main thread only.
+#[cfg(windows)]
+fn click_window(app: &AppHandle, label: &'static str, at: Option<[i32; 4]>) {
+    use std::cell::RefCell;
+    use windows::{
+        core::w,
+        Win32::{
+            Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM},
+            UI::WindowsAndMessaging::{
+                CreateWindowExW, DefWindowProcW, LoadCursorW, RegisterClassW,
+                SetLayeredWindowAttributes, SetWindowPos, ShowWindow, HWND_TOPMOST, IDC_ARROW,
+                LWA_ALPHA, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WM_RBUTTONUP, WNDCLASSW,
+                WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+            },
+        },
+    };
+    thread_local!(static ALL: RefCell<Vec<(HWND, &'static str, AppHandle)>> = RefCell::default());
+    unsafe extern "system" fn on_message(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        if msg == WM_RBUTTONUP {
+            // The list is free again before the menu opens, which can take as long as it likes.
+            let found = ALL.with_borrow(|all| {
+                all.iter()
+                    .find(|(i, ..)| *i == h)
+                    .map(|(_, label, app)| (*label, app.clone()))
+            });
+            if let Some((label, app)) = found {
+                open_menu(&app, label);
+            }
+            return LRESULT(0);
+        }
+        DefWindowProcW(h, msg, w, l)
+    }
+    let known = ALL.with_borrow(|all| all.iter().find(|(_, l, _)| *l == label).map(|(h, ..)| *h));
+    let Some([x, y, width, height]) = at else {
+        if let Some(h) = known {
+            let _ = unsafe { ShowWindow(h, SW_HIDE) };
+        }
+        return;
+    };
+    let h = match known {
+        Some(h) => h,
+        None => {
+            let class = w!("BluebattIsland");
+            let made = unsafe {
+                // Fails for the second island: the class is there already.
+                RegisterClassW(&WNDCLASSW {
+                    lpfnWndProc: Some(on_message),
+                    hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                    lpszClassName: class,
+                    ..Default::default()
+                });
+                let ex = WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
+                CreateWindowExW(
+                    ex, class, None, WS_POPUP, 0, 0, 0, 0, None, None, None, None,
+                )
+            };
+            let Ok(h) = made else { return };
+            // Fully see-through windows get no clicks; 1 of 255 cannot be seen.
+            let _ = unsafe { SetLayeredWindowAttributes(h, COLORREF(0), 1, LWA_ALPHA) };
+            ALL.with_borrow_mut(|all| all.push((h, label, app.clone())));
+            h
+        }
+    };
+    let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+    let _ = unsafe { SetWindowPos(h, Some(HWND_TOPMOST), x, y, width, height, flags) };
+}
+
+#[cfg(not(windows))]
+fn click_window(_: &AppHandle, _: &'static str, _: Option<[i32; 4]>) {}
 
 /// True when a custom bar replaced the taskbar: Explorer's own one still exists but is hidden.
 /// Mods that only restyle Explorer's taskbar keep it visible and work like the normal one.
@@ -529,6 +640,9 @@ fn fullscreen_on(_: &tauri::Monitor) -> bool {
 /// Shows the panel in the second taskbar, or the islands beside a custom bar, when the option is on
 /// and that bar exists; hides the rest. Cheap when nothing changed. `calm`: see `island_spot`.
 pub fn place_overlay(app: &AppHandle, calm: bool) {
+    if MENU_OPEN.load(Ordering::Relaxed) {
+        return;
+    }
     let icons = OVERLAY_JS.lock().unwrap().1;
     let custom = CUSTOM_BAR
         .lock()
@@ -543,10 +657,16 @@ pub fn place_overlay(app: &AppHandle, calm: bool) {
             .then(|| island_spot(app, on_main, calm))
             .flatten();
         put(app, label, "island.html", spot.as_ref().map(|s| (s.0, s.1)));
+        let at = ISLAND_AT.lock().unwrap().get(label).copied();
+        let at = spot
+            .as_ref()
+            .zip(at)
+            .map(|((pos, ..), [x, y, w, h])| [pos.x + x, pos.y + y, w, h]);
+        click_window(app, label, at);
         if let (Some((_, _, js)), Some(w)) = (spot, app.get_webview_window(label)) {
             let old = PLACED.lock().unwrap().insert(label.into(), js.clone());
             if old.as_ref() != Some(&js) {
-                let _ = w.eval(&js);
+                run(&w, &js);
             }
         }
     }
@@ -664,7 +784,7 @@ pub fn update_overlay(app: &AppHandle, devices: &[(&String, &Device, u8)]) {
     let js = format!("render({})", serde_json::to_string(&icons).unwrap());
     *OVERLAY_JS.lock().unwrap() = (js.clone(), icons.len());
     for w in app.webview_windows().values() {
-        let _ = w.eval(&js);
+        run(w, &js);
     }
     place_overlay(app, false);
 }
