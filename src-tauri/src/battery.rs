@@ -36,6 +36,46 @@ pub struct Device {
     pub kind: Option<Kind>,
 }
 
+/// Levels read over GATT. Each read runs on its own thread, so a poll never waits for a device: it
+/// takes the last level that came in.
+#[cfg(any(windows, test))]
+#[derive(Default)]
+struct GattLevels {
+    /// By device id: the last level and when it came.
+    known: std::collections::HashMap<String, (u8, std::time::Instant)>,
+    /// Devices with a read still running; a silent one can hold its read for long.
+    reading: std::collections::HashSet<String>,
+}
+
+#[cfg(any(windows, test))]
+impl GattLevels {
+    /// How long a level stays when newer reads fail or hang on a device that is still connected.
+    const KEEP: std::time::Duration = std::time::Duration::from_secs(120);
+
+    /// False when a read of this device is still running: at most one thread per device.
+    fn start(&mut self, id: &str) -> bool {
+        self.reading.insert(id.into())
+    }
+
+    /// A failed read (None) leaves the last level alone.
+    fn finish(&mut self, id: &str, level: Option<u8>, now: std::time::Instant) {
+        self.reading.remove(id);
+        if let Some(level) = level {
+            self.known.insert(id.into(), (level, now));
+        }
+    }
+
+    fn level(&self, id: &str, now: std::time::Instant) -> Option<u8> {
+        let (level, at) = self.known.get(id)?;
+        (now.duration_since(*at) < Self::KEEP).then_some(*level)
+    }
+
+    /// The device is off: no old level when it comes back.
+    fn forget(&mut self, id: &str) {
+        self.known.remove(id);
+    }
+}
+
 #[cfg(windows)]
 pub use win::{init_thread, read_devices, watch};
 
@@ -138,7 +178,7 @@ mod linux {
 
 #[cfg(windows)]
 mod win {
-    use super::{Device, Kind};
+    use super::{Device, GattLevels, Kind};
     use windows::{
         core::{Interface, GUID, HSTRING},
         Devices::Bluetooth::{
@@ -308,11 +348,12 @@ mod win {
                 if battery.is_none() && connected {
                     battery = container.as_ref().and_then(dualsense_battery);
                 }
-                if battery.is_none() && le && connected {
-                    battery = info
-                        .Id()
-                        .ok()
-                        .and_then(|id| with_timeout(id.to_string(), move || gatt_battery(&id)));
+                if let (true, Ok(id)) = (le, info.Id()) {
+                    if !connected {
+                        GATT.lock().unwrap().forget(&id.to_string());
+                    } else if battery.is_none() {
+                        battery = gatt_level(id);
+                    }
                 }
                 let kind = if le {
                     le_kind(u16_prop(LE_CATEGORY), u16_prop(LE_SUBCATEGORY))
@@ -400,6 +441,26 @@ mod win {
         rx.recv_timeout(std::time::Duration::from_secs(10))
             .ok()
             .flatten()
+    }
+
+    static GATT: std::sync::LazyLock<std::sync::Mutex<GattLevels>> =
+        std::sync::LazyLock::new(Default::default);
+
+    /// The last level read over GATT; starts the next read, whose answer the next poll finds (3 s
+    /// later after a connect, else 10 s).
+    fn gatt_level(id: HSTRING) -> Option<u8> {
+        let key = id.to_string();
+        let mut gatt = GATT.lock().unwrap();
+        let level = gatt.level(&key, std::time::Instant::now());
+        if gatt.start(&key) {
+            std::thread::spawn(move || {
+                init_thread();
+                let level = gatt_battery(&id);
+                let now = std::time::Instant::now();
+                GATT.lock().unwrap().finish(&key, level, now);
+            });
+        }
+        level
     }
 
     /// GATT Battery Service 0x180F / Battery Level 0x2A19.
@@ -539,6 +600,34 @@ mod tests {
         ] {
             assert_eq!(Kind::from_name(n), k, "{n}");
         }
+    }
+
+    #[test]
+    fn gatt_level_survives_failed_and_silent_reads() {
+        use super::GattLevels;
+        use std::time::{Duration, Instant};
+        let (mut g, t) = (GattLevels::default(), Instant::now());
+        let after = |s| t + Duration::from_secs(s);
+        assert!(g.start("a"));
+        assert_eq!(g.level("a", t), None); // nothing came yet
+        g.finish("a", Some(70), t);
+        // A failed read keeps the level, and the next one may start.
+        assert!(g.start("a"));
+        g.finish("a", None, after(10));
+        assert_eq!(g.level("a", after(10)), Some(70));
+        // A silent device keeps it too, with one read at a time; other devices are not held up.
+        assert!(g.start("a"));
+        assert!(!g.start("a"));
+        assert!(g.start("b"));
+        assert_eq!(g.level("a", after(119)), Some(70));
+        // Not for good.
+        assert_eq!(g.level("a", after(120)), None);
+        // A late answer counts.
+        g.finish("a", Some(60), after(130));
+        assert_eq!(g.level("a", after(130)), Some(60));
+        // Off: gone at once.
+        g.forget("a");
+        assert_eq!(g.level("a", after(130)), None);
     }
 
     #[cfg(windows)]
