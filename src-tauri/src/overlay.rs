@@ -183,6 +183,41 @@ fn run(w: &tauri::WebviewWindow, js: &str) {
     });
 }
 
+/// Is a menu of this app open, or the click that closed it still waiting to be handled? Main thread
+/// only.
+#[cfg(windows)]
+pub fn menu_in_use() -> bool {
+    use windows::Win32::{
+        System::Threading::GetCurrentThreadId,
+        UI::WindowsAndMessaging::{
+            GetGUIThreadInfo, PeekMessageW, GUITHREADINFO, GUI_INMENUMODE, MSG, PM_NOREMOVE,
+            WM_COMMAND,
+        },
+    };
+    let mut info = GUITHREADINFO {
+        cbSize: size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        let open = GetGUIThreadInfo(GetCurrentThreadId(), &mut info).is_ok()
+            && info.flags.contains(GUI_INMENUMODE);
+        // The chosen line arrives as a message of its own, after the menu has closed.
+        open || PeekMessageW(
+            &mut MSG::default(),
+            None,
+            WM_COMMAND,
+            WM_COMMAND,
+            PM_NOREMOVE,
+        )
+        .as_bool()
+    }
+}
+
+#[cfg(not(windows))]
+pub fn menu_in_use() -> bool {
+    false
+}
+
 /// Opens the tray menu at the pointer. Returns when it is closed again; main thread only.
 #[cfg(windows)]
 fn open_menu(app: &AppHandle, label: &str) {
