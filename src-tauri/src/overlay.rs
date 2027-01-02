@@ -20,10 +20,10 @@ use tauri::{
 };
 
 /// Windows shows tray icons only on the main taskbar. "Show on second / custom taskbar" draws the
-/// same icons in a see-through always-on-top window pinned to the second monitor's taskbar.
+/// devices as pills in a see-through always-on-top window pinned to the second monitor's taskbar.
 const OVERLAY: &str = "overlay";
 /// Smooth (https://github.com/fursonek/smooth) replaces the taskbar and tucks tray icons away. The
-/// same option then adds the devices as one more island at the end of its bar (src/island.html), on
+/// same option then adds each device as one more island at the end of its bar (src/island.html), on
 /// the main (true) and the first other monitor.
 const ISLANDS: [(&str, bool); 2] = [("island-main", true), ("island-second", false)];
 /// Measures of Smooth 0.6 in its units (pixels at 100%): the strip its bar reserves, the middle of
@@ -33,8 +33,10 @@ const MIDDLE: f64 = 31.0;
 const ISLAND_GAP: f64 = 8.0;
 /// Height of an island window in those units: the strip and room for the shadow below it.
 const ISLAND_WINDOW: f64 = 100.0;
-/// Like the tray at 100% scale: 16 px icons in 32 px slots (sizes also in src/index.html).
+/// Height of the second taskbar's panel and width of one device in it, at 100% scale (the shapes are
+/// in src/index.html, which has the same proportions).
 const SLOT: f64 = 32.0;
+const PILL: f64 = 80.0;
 /// Room left for the clock at the right end of a secondary taskbar, plus a 12 px gap before it.
 /// shortcut: measured on Windows 11 at 100% with the default clock; a wider clock would overlap.
 const CLOCK_WIDTH: f64 = 108.0;
@@ -103,7 +105,7 @@ fn wake() {
 }
 
 fn overlay_size(icons: usize) -> LogicalSize<f64> {
-    LogicalSize::new(icons.max(1) as f64 * SLOT, SLOT)
+    LogicalSize::new(icons.max(1) as f64 * PILL, SLOT)
 }
 
 /// `overlay.txt` holds "1" when the option is on.
@@ -309,17 +311,29 @@ fn click_window(app: &AppHandle, label: &'static str, at: Option<[i32; 4]>) {
 #[cfg(not(windows))]
 fn click_window(_: &AppHandle, _: &'static str, _: Option<[i32; 4]>) {}
 
-/// True when a custom bar replaced the taskbar: Explorer's own one still exists but is hidden.
-/// Mods that only restyle Explorer's taskbar keep it visible and work like the normal one.
+/// Is this window hidden, or there but fully see-through?
+#[cfg(windows)]
+fn unseen(h: windows::Win32::Foundation::HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetLayeredWindowAttributes, IsWindowVisible, LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA,
+    };
+    let (mut alpha, mut flags) = (255, LAYERED_WINDOW_ATTRIBUTES_FLAGS(0));
+    // Fails for windows without such an opacity: those can be seen.
+    let layered =
+        unsafe { GetLayeredWindowAttributes(h, None, Some(&mut alpha), Some(&mut flags)) }.is_ok();
+    !unsafe { IsWindowVisible(h) }.as_bool() || (layered && flags.contains(LWA_ALPHA) && alpha == 0)
+}
+
+/// True when a custom bar replaced the taskbar: Explorer's own one still exists but is hidden
+/// (Smooth 0.6) or has opacity 0 (Smooth 0.7). Mods that only restyle Explorer's taskbar keep it
+/// visible and work like the normal one.
 #[cfg(windows)]
 fn custom_bar() -> bool {
     use windows::{
         core::w,
         Win32::{
             Foundation::HWND,
-            UI::WindowsAndMessaging::{
-                FindWindowExW, GetShellWindow, GetWindowThreadProcessId, IsWindowVisible,
-            },
+            UI::WindowsAndMessaging::{FindWindowExW, GetShellWindow, GetWindowThreadProcessId},
         },
     };
     let pid = |h: HWND| {
@@ -332,7 +346,7 @@ fn custom_bar() -> bool {
     let mut after = None;
     while let Ok(h) = unsafe { FindWindowExW(None, after, w!("Shell_TrayWnd"), None) } {
         if pid(h) == explorer {
-            return !unsafe { IsWindowVisible(h) }.as_bool();
+            return unseen(h);
         }
         after = Some(h);
     }
@@ -788,9 +802,9 @@ pub fn overlay_loop(app: AppHandle) {
     });
 }
 
-/// One device for the overlay pages: tooltip, tray icon pixels, then what the island draws instead
-/// of those: battery level, Segoe Fluent Icons glyph and ring colour.
-type Shown = (String, Vec<u8>, Option<u8>, char, [u8; 3]);
+/// One device for the overlay pages: tooltip, battery level, Segoe Fluent Icons glyph and the colour
+/// of its fill.
+type Shown = (String, Option<u8>, char, [u8; 3]);
 
 fn shown(tip: String, battery: Option<u8>, kind: Option<Kind>) -> Shown {
     let glyph = match kind {
@@ -802,11 +816,10 @@ fn shown(tip: String, battery: Option<u8>, kind: Option<Kind>) -> Shown {
         None => '\u{E702}',
     };
     let color = icon::color(battery.unwrap_or(0));
-    let pixels = icon::render(battery, kind, light_taskbar());
-    (tip, pixels, battery, glyph, color)
+    (tip, battery, glyph, color)
 }
 
-/// Same icons and tooltips as the tray, in the tray's order (`order`, newest first).
+/// Same devices and tooltips as the tray, in the tray's order (`order`, newest first).
 fn overlay_icons(order: &[String], devices: &[(&String, &Device, u8)]) -> Vec<Shown> {
     let mut icons: Vec<Shown> = order
         .iter()
@@ -821,7 +834,11 @@ fn overlay_icons(order: &[String], devices: &[(&String, &Device, u8)]) -> Vec<Sh
 
 pub fn update_overlay(app: &AppHandle, devices: &[(&String, &Device, u8)]) {
     let icons = overlay_icons(&ORDER.lock().unwrap(), devices);
-    let js = format!("render({})", serde_json::to_string(&icons).unwrap());
+    let js = format!(
+        "render({}, {})",
+        serde_json::to_string(&icons).unwrap(),
+        light_taskbar()
+    );
     *OVERLAY_JS.lock().unwrap() = (js.clone(), icons.len());
     for w in app.webview_windows().values() {
         run(w, &js);
@@ -851,7 +868,7 @@ mod tests {
             .map(|i| i.0)
             .collect();
         assert_eq!(tips, ["Keys: 50%", "Pad: 50%", "Mouse: 50%"]);
-        // Nothing to show: one empty icon.
+        // Nothing to show: one pill without a level.
         assert_eq!(overlay_icons(&order, &[])[0].0, NO_DEVICES);
     }
 
@@ -862,25 +879,25 @@ mod tests {
         // Leo's setup: second monitor left of the main one, 1080p, 48 px taskbar at the bottom.
         let left = P::new(-1920, 0);
         let hd = S::new(1920, 1080);
-        // 2 icons = 64x32, right edge 96 px (clock) from the monitor edge, centred in the bar.
+        // 2 pills = 160x32, right edge 96 px (clock) from the monitor edge, centred in the bar.
         assert_eq!(
             spot_in_taskbar(left, hd, 1032, 1.0, 96.0, 2),
-            Some((P::new(-160, 1040), S::new(64, 32)))
+            Some((P::new(-256, 1040), S::new(160, 32)))
         );
-        // No devices still shows one (empty) icon.
+        // No devices still shows one (empty) pill.
         assert_eq!(
             spot_in_taskbar(left, hd, 1032, 1.0, 96.0, 0),
-            Some((P::new(-128, 1040), S::new(32, 32)))
+            Some((P::new(-176, 1040), S::new(80, 32)))
         );
         // 150% scale: everything 1.5x (72 px taskbar).
         assert_eq!(
             spot_in_taskbar(P::new(1920, 0), hd, 1008, 1.5, 96.0, 1),
-            Some((P::new(1920 + 1920 - 144 - 48, 1020), S::new(48, 48)))
+            Some((P::new(1920 + 1920 - 144 - 120, 1020), S::new(120, 48)))
         );
         // Clock with seconds: 24 px more room.
         assert_eq!(
             spot_in_taskbar(left, hd, 1032, 1.0, 120.0, 1),
-            Some((P::new(-152, 1040), S::new(32, 32)))
+            Some((P::new(-200, 1040), S::new(80, 32)))
         );
         // Taskbar hidden, on top or on a side: no bottom strip, so no spot.
         assert_eq!(spot_in_taskbar(left, hd, 1080, 1.0, 96.0, 2), None);
@@ -918,6 +935,40 @@ mod tests {
         assert!(!is_app("Progman", 0));
         assert!(!is_app("WorkerW", 0));
         assert!(!is_app("SmoothShell", WS_EX_TRANSPARENT.0));
+    }
+
+    /// With a real window, made see-through the way Smooth 0.7 does it to the taskbar.
+    #[cfg(windows)]
+    #[test]
+    fn see_through_taskbar_counts_as_replaced() {
+        use super::unseen;
+        use windows::{
+            core::w,
+            Win32::{
+                Foundation::COLORREF,
+                UI::WindowsAndMessaging::{
+                    CreateWindowExW, DestroyWindow, SetLayeredWindowAttributes, ShowWindow,
+                    LWA_ALPHA, SW_HIDE, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+                },
+            },
+        };
+        for ex in [WS_EX_TOOLWINDOW, WS_EX_TOOLWINDOW | WS_EX_LAYERED] {
+            unsafe {
+                let (class, style) = (w!("STATIC"), WS_POPUP | WS_VISIBLE);
+                let h = CreateWindowExW(ex, class, None, style, 0, 0, 9, 9, None, None, None, None)
+                    .unwrap();
+                assert!(!unseen(h));
+                if ex.contains(WS_EX_LAYERED) {
+                    for (alpha, want) in [(0, true), (1, false), (255, false)] {
+                        SetLayeredWindowAttributes(h, COLORREF(0), alpha, LWA_ALPHA).unwrap();
+                        assert_eq!(unseen(h), want);
+                    }
+                }
+                let _ = ShowWindow(h, SW_HIDE);
+                assert!(unseen(h));
+                DestroyWindow(h).unwrap();
+            }
+        }
     }
 
     /// With a real window, cut to boxes the way Smooth does it.
