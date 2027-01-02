@@ -271,17 +271,29 @@ fn click_window(app: &AppHandle, label: &'static str, at: Option<[i32; 4]>) {
 #[cfg(not(windows))]
 fn click_window(_: &AppHandle, _: &'static str, _: Option<[i32; 4]>) {}
 
-/// True when a custom bar replaced the taskbar: Explorer's own one still exists but is hidden.
-/// Mods that only restyle Explorer's taskbar keep it visible and work like the normal one.
+/// Is this window hidden, or there but fully see-through?
+#[cfg(windows)]
+fn unseen(h: windows::Win32::Foundation::HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetLayeredWindowAttributes, IsWindowVisible, LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA,
+    };
+    let (mut alpha, mut flags) = (255, LAYERED_WINDOW_ATTRIBUTES_FLAGS(0));
+    // Fails for windows without such an opacity: those can be seen.
+    let layered =
+        unsafe { GetLayeredWindowAttributes(h, None, Some(&mut alpha), Some(&mut flags)) }.is_ok();
+    !unsafe { IsWindowVisible(h) }.as_bool() || (layered && flags.contains(LWA_ALPHA) && alpha == 0)
+}
+
+/// True when a custom bar replaced the taskbar: Explorer's own one still exists but is hidden
+/// (Smooth 0.6) or has opacity 0 (Smooth 0.7). Mods that only restyle Explorer's taskbar keep it
+/// visible and work like the normal one.
 #[cfg(windows)]
 fn custom_bar() -> bool {
     use windows::{
         core::w,
         Win32::{
             Foundation::HWND,
-            UI::WindowsAndMessaging::{
-                FindWindowExW, GetShellWindow, GetWindowThreadProcessId, IsWindowVisible,
-            },
+            UI::WindowsAndMessaging::{FindWindowExW, GetShellWindow, GetWindowThreadProcessId},
         },
     };
     let pid = |h: HWND| {
@@ -294,7 +306,7 @@ fn custom_bar() -> bool {
     let mut after = None;
     while let Ok(h) = unsafe { FindWindowExW(None, after, w!("Shell_TrayWnd"), None) } {
         if pid(h) == explorer {
-            return !unsafe { IsWindowVisible(h) }.as_bool();
+            return unseen(h);
         }
         after = Some(h);
     }
@@ -883,6 +895,40 @@ mod tests {
         assert!(!is_app("Progman", 0));
         assert!(!is_app("WorkerW", 0));
         assert!(!is_app("SmoothShell", WS_EX_TRANSPARENT.0));
+    }
+
+    /// With a real window, made see-through the way Smooth 0.7 does it to the taskbar.
+    #[cfg(windows)]
+    #[test]
+    fn see_through_taskbar_counts_as_replaced() {
+        use super::unseen;
+        use windows::{
+            core::w,
+            Win32::{
+                Foundation::COLORREF,
+                UI::WindowsAndMessaging::{
+                    CreateWindowExW, DestroyWindow, SetLayeredWindowAttributes, ShowWindow,
+                    LWA_ALPHA, SW_HIDE, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+                },
+            },
+        };
+        for ex in [WS_EX_TOOLWINDOW, WS_EX_TOOLWINDOW | WS_EX_LAYERED] {
+            unsafe {
+                let (class, style) = (w!("STATIC"), WS_POPUP | WS_VISIBLE);
+                let h = CreateWindowExW(ex, class, None, style, 0, 0, 9, 9, None, None, None, None)
+                    .unwrap();
+                assert!(!unseen(h));
+                if ex.contains(WS_EX_LAYERED) {
+                    for (alpha, want) in [(0, true), (1, false), (255, false)] {
+                        SetLayeredWindowAttributes(h, COLORREF(0), alpha, LWA_ALPHA).unwrap();
+                        assert_eq!(unseen(h), want);
+                    }
+                }
+                let _ = ShowWindow(h, SW_HIDE);
+                assert!(unseen(h));
+                DestroyWindow(h).unwrap();
+            }
+        }
     }
 
     /// With a real window, cut to boxes the way Smooth does it.
