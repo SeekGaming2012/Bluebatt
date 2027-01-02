@@ -4,20 +4,14 @@
 <meta charset="utf-8">
 <title>Bluebatt</title>
 <style>
-  /* One more island at the end of Smooth's bar, in a click-through window along the edge of the
-     screen. That window is 100 of Smooth's units high (ISLAND_WINDOW in overlay.rs), so 1vh is one unit
-     and the webview's own scale never matters. */
+  /* More islands at the end of Smooth's bar, one per device and filled up to its battery level, in a
+     click-through window along the edge of the screen. That window is 100 of Smooth's units high
+     (ISLAND_WINDOW in overlay.rs), so 1vh is one unit and the webview's own scale never matters. */
   html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
   #island {
-    position: absolute; top: 0; left: 0; box-sizing: border-box; height: 40vh; padding: 0 14vh 0 10vh;
-    display: flex; align-items: center; gap: 12vh; white-space: nowrap;
+    position: absolute; top: 0; left: 0; height: 40vh; display: flex; gap: 8vh; white-space: nowrap;
     font: 600 13vh "Segoe UI Variable Text", "Segoe UI"; font-variant-numeric: tabular-nums;
-    color: light-dark(#16161a, #f6f6f8); color-scheme: dark; border-radius: 20vh;
-    /* One flat colour inside a hairline that fades from top to bottom. */
-    --glass: #171213; border: .5px solid transparent;
-    background: linear-gradient(var(--glass), var(--glass)) padding-box,
-      linear-gradient(color-mix(in srgb, var(--glass), #fff 16%), color-mix(in srgb, var(--glass), #fff 4%)) border-box;
-    box-shadow: 0 6vh 18vh rgb(0 0 0 / var(--shadow)), 0 6vh 5vh rgb(0 0 0 / var(--shadow)); --shadow: .9;
+    color: light-dark(#16161a, #f6f6f8); color-scheme: dark; --glass: #171213; --shadow: .9;
     opacity: 0; transition: opacity .15s;
   }
   /* The spring Smooth moves its islands with (15 rad/s, damping 0.78), so they move as one row. */
@@ -26,10 +20,18 @@
     transition: opacity .15s, transform .6s linear(0, .131, .38, .618, .798, .915, .98, 1.01, 1.019, 1.019, 1.014, 1.009, 1.005, 1.002, 1.001, 1);
   }
   @media (prefers-reduced-motion: reduce) { #island, #island.on { transition: none; } }
-  .device { display: flex; align-items: center; gap: 8vh; }
-  svg { width: 24vh; height: 24vh; overflow: visible; }
-  circle { fill: none; stroke-width: 2.4; stroke: light-dark(#00000014, #ffffff1f); }
-  text { font: 10px "Segoe Fluent Icons"; fill: light-dark(#0000009e, #ffffffa8); text-anchor: middle; dominant-baseline: central; }
+  .pill {
+    box-sizing: border-box; min-width: 88vh; padding: 0 14vh; border-radius: 20vh;
+    display: flex; align-items: center; justify-content: center; gap: 7vh;
+    /* The level over one flat colour, inside a hairline that fades from top to bottom. */
+    --level: 0%; --color: transparent; border: .5px solid transparent;
+    --fill: color-mix(in srgb, var(--color) 50%, transparent);
+    background: linear-gradient(90deg, var(--fill) var(--level), transparent var(--level)) padding-box,
+      linear-gradient(var(--glass), var(--glass)) padding-box,
+      linear-gradient(color-mix(in srgb, var(--glass), #fff 16%), color-mix(in srgb, var(--glass), #fff 4%)) border-box;
+    box-shadow: 0 6vh 18vh rgb(0 0 0 / var(--shadow)), 0 6vh 5vh rgb(0 0 0 / var(--shadow));
+  }
+  .glyph { font: 16vh "Segoe Fluent Icons"; }
 </style>
 </head>
 <body>
@@ -41,14 +43,11 @@
   // Both functions return what `place` does: [left, top, width, height] of the island in the
   // window, in pixels of the screen, for the right-click window over it; nothing while it is away.
 
-  // Called from Rust with [[tooltip, pixels, percent, glyph, [r, g, b]], ...] in tray order.
+  // Called from Rust with [[tooltip, percent, glyph, [r, g, b]], ...] in tray order.
   function render(devices) {
     // One entry without a percent: nothing is connected.
-    island.innerHTML = devices[0][2] === null ? "No devices connected" : devices.map(([, , percent, glyph, color]) => `<div class="device">
-      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="11"/>
-        <circle cx="12" cy="12" r="11" pathLength="100" transform="rotate(-90 12 12)"
-          style="stroke: rgb(${color}); stroke-dasharray: ${percent === 100 ? "none" : `${percent} 100`}"/>
-        <text x="12" y="12">${glyph}</text></svg>${percent}%</div>`).join("");
+    island.innerHTML = devices[0][1] === null ? `<div class="pill">No devices connected</div>` : devices.map(([, percent, glyph, color]) =>
+      `<div class="pill" style="--level: ${percent}%; --color: rgb(${color})"><span class="glyph">${glyph}</span>${percent}%</div>`).join("");
     filled = true;
     if (last) return place(...last);
   }

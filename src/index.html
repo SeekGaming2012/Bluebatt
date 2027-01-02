@@ -4,26 +4,46 @@
 <meta charset="utf-8">
 <title>Bluebatt</title>
 <style>
-  /* See-through window pinned to the second taskbar; looks like its tray. */
+  /* See-through window pinned to the second taskbar: one pill per device, filled up to its level. */
   html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; cursor: default; user-select: none; }
-  body { display: flex; }
-  /* Like the tray: icons half the size of square slots (SLOT in overlay.rs). Sized from the window
-     height, not px: Rust sizes the window in physical pixels, and the webview's own scale can go
-     stale (seen as shrunk icons after a game changed the display mode). */
-  .slot { width: 100vh; height: 100vh; display: flex; align-items: center; justify-content: center; }
-  canvas { width: 50vh; height: 50vh; }
+  /* Sized from the window height (32 px at 100%), not px: Rust sizes the window in physical pixels,
+     and the webview's own scale can go stale (seen as shrunk icons after a game changed the display
+     mode). A slot is PILL wide in overlay.rs. */
+  body { display: flex; font: 600 40.6vh "Segoe UI Variable Text", "Segoe UI"; font-variant-numeric: tabular-nums;
+    color: #fff; --glass: #ffffff1a; --edge: #ffffff24; }
+  body.light { color: #16161a; --glass: #ffffffb0; --edge: #0000001f; }
+  .slot { width: 250vh; height: 100vh; display: flex; align-items: center; justify-content: flex-end; }
+  .pill {
+    box-sizing: border-box; width: 228vh; height: 88vh; border-radius: 44vh; white-space: nowrap;
+    display: flex; align-items: center; justify-content: center; gap: 19vh;
+    --level: 0%; --color: transparent; --fill: color-mix(in srgb, var(--color) 55%, transparent);
+    background: linear-gradient(90deg, var(--fill) var(--level), transparent var(--level)), var(--glass);
+    box-shadow: inset 0 0 0 1px var(--edge);
+  }
+  .glyph { font: 50vh "Segoe Fluent Icons"; }
 </style>
 </head>
 <body>
 <script>
-  // Called from Rust with [[tooltip, [32*32 RGBA bytes]], ...]: the tray icons, in tray order.
-  function render(icons) {
-    document.body.replaceChildren(...icons.map(([tip, rgba]) => {
-      const slot = document.createElement("div"), c = document.createElement("canvas");
-      slot.className = "slot"; slot.title = tip;
-      c.width = c.height = 32;
-      c.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(rgba), 32, 32), 0, 0);
-      slot.append(c);
+  // Called from Rust with [[tooltip, percent, glyph, [r, g, b]], ...] in tray order, and whether the
+  // taskbar is light. One entry without a percent: nothing is connected.
+  function render(devices, light) {
+    document.body.classList.toggle("light", light);
+    document.body.replaceChildren(...devices.map(([tip, percent, glyph, color]) => {
+      const [slot, pill, icon] = ["slot", "pill", "glyph"].map(name => {
+        const e = document.createElement(name === "glyph" ? "span" : "div");
+        e.className = name;
+        return e;
+      });
+      slot.title = tip;
+      icon.textContent = glyph;
+      pill.append(icon);
+      if (percent !== null) {
+        pill.append(`${percent}%`);
+        pill.style.setProperty("--level", `${percent}%`);
+        pill.style.setProperty("--color", `rgb(${color})`);
+      }
+      slot.append(pill);
       return slot;
     }));
   }
